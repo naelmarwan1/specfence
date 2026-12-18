@@ -1,0 +1,35 @@
+# specfence.yaml — everything the agent can and cannot do, in one reviewable file.
+# This example fences a staging API for an unattended QA agent.
+version: 1
+
+spec: ./openapi.json            # path or URL to your OpenAPI 3.x document
+
+upstream:
+  base_url: ${STAGING_URL}      # resolved at startup
+  allowed_hosts:                # startup fails if base_url matches none of these
+    - "*.staging.example.com"
+    - "localhost"
+
+mode: read_only                 # read_only | safe_writes | full
+
+tools:
+  allow:                        # exposed as MCP tools (subject to mode)
+    - "GET /chargers/**"
+    - "GET /transactions/**"
+  unlock:                       # writes are opt-in, one explicit route at a time
+    - "POST /transactions/*/stop"
+  deny:                         # never exposed, in any mode; wins every conflict
+    - "** /admin/**"
+
+auth:
+  type: bearer                  # bearer | api_key | basic
+  token: ${API_TOKEN}           # injected upstream-side; the model never sees it
+
+limits:
+  requests_per_minute: 60
+  max_calls_per_session: 200    # hard cap; agent gets a structured "stop" denial
+
+audit:
+  path: ./audit/session-{ts}.jsonl
+  redact:                       # JSONPath scrubbing before anything is written
+    - "$.body.password"

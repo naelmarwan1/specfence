@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How specfence works</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#04140d);--ink:light-dark(#0a0a0a,#e9f2ee);--mute:light-dark(#4b524e,#9fb5ab);--rule:light-dark(#0a0a0a,#cfe3d9);--card:light-dark(#f2f4f3,#0b2219);--em:#00a86b;--pk:#ffd6e0;--on:#04140d}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(32px,4.6vw,46px);line-height:1.05;margin:0;max-width:20ch}
+h2{font-weight:800;font-size:clamp(26px,3.4vw,36px);line-height:1.08;margin:0 0 .5em;max-width:28ch}
+h3{font-size:17px;font-weight:800;margin:0 0 .25em}
+p{max-width:68ch;margin:0 0 .8em}
+a{color:inherit}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px}
+pre{overflow-x:auto;margin:0;padding:14px 16px;background:var(--card);border-radius:4px;white-space:pre;line-height:1.5}
+.scroll{overflow-x:auto;display:flex;gap:18px;padding-top:18px}.scroll a{flex:none;font-weight:500}
+.hero{background:var(--em);color:var(--on)}
+.hero .lede{font-size:18px;margin-top:14px;max-width:60ch}
+.note{font-size:13px;color:var(--mute)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px 24px;margin-bottom:22px}
+.ctl fieldset:first-child{grid-column:1/-1}
+fieldset{border:0;margin:0;padding:0}
+legend{font-weight:800;font-size:14px;padding:0;margin-bottom:6px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{font:500 14px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:44px;padding:8px 12px;border:2px solid var(--rule);background:var(--bg);color:var(--ink);border-radius:4px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:3px solid var(--em);outline-offset:2px}
+.flow{display:grid;grid-template-columns:minmax(0,10rem) 2.2rem minmax(0,1fr) 2.2rem minmax(0,10rem);align-items:center;margin:0 0 26px}
+.node{border:2px solid var(--rule);padding:12px;border-radius:4px;font-weight:800;transition:opacity .2s}
+.node small,.gate small{display:block;overflow-wrap:anywhere;font-weight:400;font-size:13px;color:var(--mute);line-height:1.35;margin-top:2px}
+.pipe{height:2px;background:var(--rule);position:relative}
+.pipe::after{content:"";position:absolute;right:-2px;top:-5px;border:6px solid transparent;border-left-color:var(--rule);border-right:0}
+.pipe.off{opacity:.25}
+.fence{border:3px solid var(--em);border-radius:6px;padding:12px 12px 12px}
+.fence>b{font-size:17px}
+.gates{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}
+.gate{background:var(--card);padding:10px;border-radius:4px;border:2px solid transparent;transition:opacity .2s}
+.gate b{font-size:15px}
+.st{display:block;font-weight:800;font-size:13px;margin-top:8px}
+.pass{border-color:var(--em)!important}
+.pass .st{color:light-dark(#00774b,#2fd496)}
+.stop{background:var(--pk)!important;color:#14070b;border-color:#14070b!important}
+.stop small,.stop .st{color:#14070b}
+.skip{opacity:.4}
+.out{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px}
+.verdict{padding:18px;border-radius:4px;margin-bottom:18px}
+.verdict.ok{background:var(--em);color:var(--on)}
+.verdict.no{background:var(--pk);color:#14070b}
+.verdict h3{font-size:22px;margin-bottom:6px}
+.verdict p{margin:0}
+.y .hit{background:var(--pk);color:#14070b;display:inline-block;width:100%}
+.y .hit.ok{background:var(--em);color:var(--on)}
+.ink{background:var(--ink);color:var(--bg)}
+.ink .note{color:light-dark(#b9c4bf,#4b524e)}
+.quote{background:var(--pk);color:#14070b;padding:clamp(18px,3vw,32px);border-radius:4px;font-size:clamp(20px,2.6vw,28px);font-weight:800;line-height:1.3}
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:clamp(20px,4vw,56px);align-items:start}
+table{border-collapse:collapse;width:100%;margin-top:28px}
+th,td{text-align:left;padding:12px 10px 12px 0;border-top:2px solid var(--rule);vertical-align:top}
+th{font-size:14px}
+td b{display:block}
+.grp{font-size:14px;font-weight:800;margin:36px 0 0;padding-bottom:6px;border-bottom:3px solid var(--rule)}
+.row{display:grid;grid-template-columns:minmax(0,15rem) minmax(0,1fr);gap:8px 32px;padding:18px 0;border-bottom:1px solid var(--rule)}
+.row .tag{display:inline-block;font-size:13px;font-weight:500;background:var(--em);color:var(--on);padding:1px 8px;border-radius:3px;margin-top:4px}
+.row .tag.later{background:var(--card);color:var(--ink)}
+.row pre{margin-top:10px}
+.ladder{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:12px 0}
+.ladder li{flex:1 1 9rem;padding:10px 12px;border-radius:4px;background:var(--card)}
+.ladder li:first-child{background:var(--pk);color:#14070b}
+.ladder li b{display:block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.ladder li span{font-size:13px}
+.trio{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:18px;margin-top:10px}
+.trio div{border-top:3px solid currentColor;padding-top:12px}
+.trio b{display:block;font-size:20px;line-height:1.2;margin-bottom:6px}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:8px;list-style:none;padding:0;margin:18px 0 0}
+.steps li{padding:14px;border-radius:4px;background:var(--card)}
+.steps li.now{background:var(--em);color:var(--on)}
+.steps b{display:block;font-size:20px}
+.steps span{font-size:14px}
+@media(max-width:860px){
+.flow{grid-template-columns:minmax(0,1fr)}
+.pipe{width:2px;height:24px;justify-self:center}
+.pipe::after{right:auto;left:-5px;top:auto;bottom:-2px;border:6px solid transparent;border-top-color:var(--rule);border-bottom:0}
+.gates{grid-template-columns:repeat(2,minmax(0,1fr))}
+.two,.row{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-top:2px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:800}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero"><div class="wrap">
+<h1>A fence between an unattended agent and your API</h1>
+<p class="lede">specfence reads an OpenAPI spec and one policy file, then serves an MCP server where reads are open, each write is unlocked by hand, credentials stay hidden and every attempt is logged. Pick a call below and see which gate stops it.</p>
+<nav class="scroll" aria-label="Sections"><a href="#try">Try a call</a><a href="#why">Why it exists</a><a href="#parts">The parts</a><a href="#fail-closed">Fail closed</a><a href="#limits">What it doesn't cover</a><a href="#status">Where it stands</a></nav>
+</div></header>
+
+<section class="band" id="try"><div class="wrap">
+<h2 class="sr">Try a call against the example policy</h2>
+<div class="flow" aria-live="polite">
+<div class="node" id="n-agent">AI agent<small>Claude Code, Cursor or a nightly CI job, over MCP stdio</small></div>
+<div class="pipe" id="p0"></div>
+<div class="fence"><b>specfence</b>
+<div class="gates">
+<div class="gate" id="g0"><b>Host pin</b><small>allowed_hosts, checked at startup</small><span class="st"></span></div>
+<div class="gate" id="g1"><b>Policy decide()</b><small>deny, unlock, allow, mode</small><span class="st"></span></div>
+<div class="gate" id="g2"><b>Budgets</b><small>Rate limit and session cap</small><span class="st"></span></div>
+<div class="gate" id="g3"><b>Credentials</b><small>Token added upstream-side</small><span class="st"></span></div>
+</div></div>
+<div class="pipe" id="p1"></div>
+<div class="node" id="n-up">Upstream API<small id="uph"></small><span class="st"></span></div>
+</div>
+
+<div class="ctl">
+<fieldset><legend>The agent calls</legend><div class="seg" id="req"></div></fieldset>
+<fieldset><legend>mode in specfence.yaml</legend><div class="seg" id="mode"></div></fieldset>
+<fieldset><legend>upstream.base_url resolves to</legend><div class="seg" id="host"></div></fieldset>
+<fieldset><legend>Session budget</legend><div class="seg" id="bud"></div></fieldset>
+</div>
+
+<div class="verdict" id="verdict"><h3 id="vh"></h3><p id="vp"></p></div>
+<div class="out">
+<div><h3>The policy it ran against</h3><pre class="y" id="yaml"></pre></div>
+<div><h3>What the agent gets back</h3><pre id="agent"></pre></div>
+<div><h3>Audit line written</h3><pre id="audit"></pre></div>
+</div>
+<p class="note" style="margin-top:14px">The rules come from specfence.example.yaml. Charger and transaction data, hashes, timings and the session id are made up.</p>
+</div></section>
+
+<section class="band ink" id="why"><div class="wrap two">
+<div>
+<h2>Converters ask how to expose an API. specfence asks what to keep out.</h2>
+<p>There are a dozen good OpenAPI-to-MCP converters: FastMCP, Speakeasy, openapi-mcp-generator, Gram, Stainless, Higress. They share one default: every operation in the spec becomes a callable tool.</p>
+<p>That default is fine when a developer watches a chat session. It is the wrong default for agents running in delivery pipelines: unattended, scheduled, and pointed at systems you can't afford to break. Nobody supervises the nightly run.</p>
+<p>So specfence is not another converter. It is the policy layer between the agent and the API, and the policy file is the product: everything the agent can and cannot do, in one file you can review in a pull request.</p>
+<p class="note">If you want the most coverage of a trusted API for supervised, interactive use, FastMCP or openapi-mcp-generator fit better. Use specfence when the caller is autonomous, scheduled or aimed at anything with a blast radius.</p>
+</div>
+<div class="quote">How do I stop the agent from calling DELETE /customers against the wrong environment at 3 a.m.?</div>
+</div>
+<div class="wrap">
+<table class="stack">
+<thead><tr><th>Threat</th><th>What it looks like</th><th>What stops it</th></tr></thead>
+<tbody id="threats"></tbody>
+</table>
+<p class="note" style="margin-top:14px">The agent is assumed to be competent, not malicious, and unsupervised: an LLM in a scheduled CI job.</p>
+</div></section>
+
+<section class="band" id="parts"><div class="wrap">
+<h2>Every box in the diagram, and the job it does</h2>
+<div id="groups"></div>
+</div></section>
+
+<section class="band ink" id="fail-closed"><div class="wrap">
+<h2>When in doubt, the agent can do nothing</h2>
+<p>Every failure lands in the safe state. Never in the state where the agent can do everything.</p>
+<div class="trio">
+<div><b>Unparseable policy</b>The server does not start.</div>
+<div><b>Host matches no allowed_hosts</b>The server does not start, before the first tool call.</div>
+<div><b>Route matches no rule</b>The call is denied, and the denial is audited.</div>
+</div>
+</div></section>
+
+<section class="band" id="limits"><div class="wrap">
+<h2>What it doesn't protect against</h2>
+<p>Being honest about the limits is part of the safety model.</p>
+<div id="oos"></div>
+</div></section>
+
+<section class="band hero" id="status"><div class="wrap">
+<h2>Where it stands: design phase</h2>
+<p>Written so far: the README, the safety model, three ADRs (a runtime proxy rather than codegen, TypeScript on Node 20+ with the official MCP SDK, writes denied by default) and example policies for Petstore and CitrineOS. The code is a CLI stub. Everything above describes the design, not shipped behaviour.</p>
+<ol class="steps" id="road"></ol>
+</div></section>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+
+const P={allow:["GET /chargers/**","GET /transactions/**"],unlock:["POST /transactions/*/stop"],deny:["** /admin/**"]};
+const REQ=[
+ ["r1","GET","/chargers/17","chargers_get_charger",'{"id":17,"status":"Available","connectors":2}'],
+ ["r2","GET","/transactions/42","transactions_get_transaction",'{"id":42,"state":"Charging","kwh":18.4}'],
+ ["r3","POST","/transactions/42/stop","transactions_stop_transaction",'{"id":42,"state":"Stopping"}'],
+ ["r4","DELETE","/chargers/17","chargers_delete_charger",""],
+ ["r5","GET","/admin/users","admin_list_users",""],
+ ["r6","GET","/stations","stations_list_stations",""]];
+const OPT={
+ req:REQ.map(r=>[r[0],r[1]+" "+r[2]]),
+ mode:[["read_only","read_only"],["safe_writes","safe_writes"],["full","full"]],
+ host:[["stg","api.staging.example.com"],["prod","api.example.com"]],
+ bud:[["ok","12 of 200 used"],["out","200 of 200 used"]]};
+let S={req:"r4",mode:"read_only",host:"stg",bud:"ok"};
+
+const rx=g=>new RegExp("^"+g.split("/").map(s=>s==="**"?"\u0000":s.replace(/[.+?^${}()|[\]\\]/g,"\\$&").replace(/\*/g,"[^/]+")).join("/").replace(/\/\u0000/g,"(?:/.*)?")+"$");
+const match=(rule,m,p)=>{const[rm,rp]=rule.split(" ");return (rm==="**"||rm===m)&&rx(rp).test(p)};
+const hit=(k,m,p)=>P[k].find(r=>match(r,m,p));
+
+function decide(m,p,mode){
+ const safe=m==="GET"||m==="HEAD";let r;
+ if(r=hit("deny",m,p))return{ok:false,key:r,rule:"deny: "+r,why:"The route is under tools.deny. Deny wins over every other rule, in every mode.",fix:"Remove it from tools.deny if the agent really needs it."};
+ if(r=hit("unlock",m,p))return mode==="read_only"
+  ?{ok:false,key:"mode",rule:"mode: read_only",why:"The write is unlocked, but read_only mode exposes GET and HEAD only.",fix:"Set mode: safe_writes to open the unlocked route."}
+  :{ok:true,key:r,rule:"unlock: "+r,why:"The write was unlocked by its exact route, and the mode allows unlocked writes."};
+ if(r=hit("allow",m,p)){
+  if(safe||mode==="full")return{ok:true,key:r,rule:"allow: "+r,why:safe?"A read that matches tools.allow.":"full mode lets writes in tools.allow through. Deny still applies."};
+  return{ok:false,key:"mode",rule:"mode: "+mode,why:"A write matched tools.allow, but "+mode+" needs it under tools.unlock.",fix:'Add "'+m+" "+p+'" under tools.unlock.'};
+ }
+ return{ok:false,key:null,rule:"no rule matched",why:"No rule matches this route. Unmatched routes are denied in every mode, full included.",fix:safe?'Add "'+m+" "+p+'" under tools.allow.':'Add "'+m+" "+p.replace(/\/\d+/g,"/*")+'" under tools.unlock and set mode: safe_writes.'};
+}
+
+function yaml(hk,ok){
+ const L=[["mode","mode: "+S.mode],["","upstream:"],["hosts",'  allowed_hosts: ["*.staging.example.com", "localhost"]'],["","tools:"],["","  allow:"],...P.allow.map(r=>[r,'    - "'+r+'"']),["","  unlock:"],...P.unlock.map(r=>[r,'    - "'+r+'"']),["","  deny:"],...P.deny.map(r=>[r,'    - "'+r+'"']),["","limits:"],["","  requests_per_minute: 60"],["cap","  max_calls_per_session: 200"]];
+ return L.map(([k,t])=>k&&k===hk?'<span class="hit'+(ok?" ok":"")+'">'+esc(t)+"</span>":esc(t)).join("\n");
+}
+
+const audit=o=>JSON.stringify(Object.assign({ts:"2026-12-18T03:00:12Z",session:"nightly-0412"},o),null,2);
+
+function run(){
+ const[,m,p,tool,body]=REQ.find(r=>r[0]===S.req);
+ const d=decide(m,p,S.mode);
+ const base={tool,method:m,path:p};
+ let st,lab,hk,ok=false,vh,vp,ag,au;
+ if(S.host==="prod"){
+  st=["stop","skip","skip","skip"];lab=["Refused to start","","",""];hk="hosts";
+  vh="specfence never starts";vp="api.example.com matches no allowed_hosts pattern, so the process exits before serving a single tool. A .env mix-up can't point the nightly run at production.";
+  ag="MCP client: server \"specfence\" failed to start.\nNo tools are listed, so the agent can call nothing.";
+  au="No audit line: no call was possible.\n\nstderr:\nspecfence: refusing to start: base_url host\napi.example.com matches no allowed_hosts pattern";
+ }else if(!d.ok){
+  st=["pass","stop","skip","skip"];lab=["Started on staging","Denied","",""];hk=d.key||"";
+  vh="Denied by policy";vp=d.why+" Nothing reached the network.";
+  ag="// "+tool+" is not in tools/list, so the agent\n// can't see it. Called by name anyway:\n"+JSON.stringify({isError:true,blocked:m+" "+p,rule:d.rule,fix:d.fix},null,2);
+  au=audit({...base,decision:"deny",rule:d.rule,status:null,latency_ms:0,req_hash:"sha256:4be1c09a",res_hash:null});
+ }else if(S.bud==="out"){
+  st=["pass","pass","stop","skip"];lab=["Started on staging","Allowed","Cap reached",""];hk="cap";
+  vh="Stopped by the session cap";vp="The policy allows the call, but this session has spent all 200 calls. The agent gets a denial that tells it to stop, not a 429 it would retry.";
+  ag=JSON.stringify({isError:true,blocked:m+" "+p,rule:"limits.max_calls_per_session: 200",fix:"Budget exhausted. Stop and report; start a new session to continue."},null,2);
+  au=audit({...base,decision:"deny",rule:"budget: max_calls_per_session",status:null,latency_ms:0,req_hash:"sha256:4be1c09a",res_hash:null});
+ }else{
+  ok=true;st=["pass","pass","pass","pass"];lab=["Started on staging","Allowed","Within budget","Token added"];hk=d.key;
+  vh="Allowed and sent upstream";vp=d.why+" On the way out, specfence adds Authorization: Bearer from $API_TOKEN. The token never appears in tool schemas, results, errors or the audit log.";
+  ag=JSON.stringify({content:[{type:"text",text:body}]},null,2);
+  au=audit({...base,decision:"allow",rule:d.rule,status:200,latency_ms:84,req_hash:"sha256:4be1c09a",res_hash:"sha256:7d03f2e1"});
+ }
+ st.forEach((s,i)=>{const g=$("g"+i);g.className="gate "+s;g.querySelector(".st").textContent=s==="skip"?"Not reached":lab[i]});
+ const up=$("n-up");up.className="node "+(ok?"pass":"skip");up.querySelector(".st").textContent=ok?"200 OK":"";
+ $("uph").textContent=OPT.host.find(h=>h[0]===S.host)[1];
+ $("p1").className="pipe"+(ok?"":" off");
+ $("verdict").className="verdict "+(ok?"ok":"no");
+ $("vh").textContent=vh;$("vp").textContent=vp;
+ $("yaml").innerHTML=yaml(hk,ok);
+ $("agent").textContent=ag;$("audit").textContent=au;
+ for(const k in OPT)$(k).querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v===S[k]));
+ window.claude?.hot?.snapshot?.(()=>S);
+}
+
+for(const k in OPT){
+ $(k).innerHTML=OPT[k].map(([v,t])=>'<button type="button" data-v="'+esc(v)+'">'+esc(t)+"</button>").join("");
+ $(k).addEventListener("click",e=>{const b=e.target.closest("button");if(b){S[k]=b.dataset.v;run()}});
+}
+
+const TH=[
+ ["T1","Destructive calls","The agent cleans up test data with DELETE /customers while exploring.","Policy engine (M1), backed by truthful tool annotations (M6)"],
+ ["T2","Environment confusion","A .env mix-up points the nightly run at production.","Host pinning (M2)"],
+ ["T3","Credential exposure","The upstream token ends up in a tool description, a result or a log the model later reads.","Credential isolation and audit redaction (M3)"],
+ ["T4","Runaway loops","A retry storm burns rate limits, budget and downstream queues.","Budgets (M4)"],
+ ["T5","Unaccountable actions","“What did the agent actually do last night?” has no answer.","Audit log (M5)"]];
+$("threats").innerHTML=TH.map(t=>"<tr><td><b>"+esc(t[1])+"</b>"+esc(t[0])+"</td><td>"+esc(t[2])+"</td><td>"+esc(t[3])+"</td></tr>").join("");
+
+const G=[
+ ["What goes in",[
+  ["OpenAPI spec","","An OpenAPI 3.x document, from a path or a URL, with its $refs resolved. specfence derives one MCP tool per operation that survives the policy, named <tag>_<operationId> in snake_case. Response schemas are trimmed to what the agent needs, and securitySchemes details never reach a tool description. There is no generated code: a spec change is picked up on restart (ADR 0001).",""],
+  ["specfence.yaml","The product","Everything the agent can and cannot do, in one versioned, reviewable, diffable file. Opening a write is a one-line change a reviewer sees in the pull request. If the file doesn't parse, the server doesn't start.","version: 1\nspec: ./openapi.json\nupstream:\n  base_url: ${STAGING_URL}\n  allowed_hosts: [\"*.staging.example.com\"]\nmode: read_only\ntools: { allow: [...], unlock: [...], deny: [...] }\nauth: { type: bearer, token: ${API_TOKEN} }\nlimits: { requests_per_minute: 60, max_calls_per_session: 200 }\naudit: { path: ./audit/session-{ts}.jsonl }"]]],
+ ["The fence: one process, stdio in v0.1",[
+  ["Host pin","M2","upstream.allowed_hosts is matched against the resolved base_url once, at startup. No match, no start: production hostnames can't be fenced by accident, and the failure happens before the first tool call.",""],
+  ["Policy decide()","M1","A single pure function, unit-tested on its own, decides every route. Rules use the grammar \"<METHOD|**> <path glob>\", such as \"GET /chargers/**\". It runs twice: when tools are derived, which sets what the agent can see, and again on every call, which sets what it can do. There is no flag that exposes every write (ADR 0003).","LADDER"],
+  ["Budgets","M4","A requests_per_minute token bucket plus a hard max_calls_per_session cap. Going over either returns a structured denial (“budget exhausted, stop”) that the agent can reason about, instead of an opaque 429 it would retry.",""],
+  ["Credential injection","M3","Tokens come from environment variables and are attached on the upstream side only, as bearer, api_key or basic auth. They never appear in tool schemas, results, error messages or audit lines. audit.redact JSONPath rules also scrub configured request and response fields before anything is written.",""],
+  ["Truthful annotations","M6","Not a box in the diagram, but on every tool: readOnlyHint, destructiveHint and idempotentHint are computed from the HTTP method and the policy, so MCP clients that ask for confirmation get accurate signals.",""]]],
+ ["Either side of the fence",[
+  ["AI agent","","Any MCP client: Claude Code, Cursor or a scheduled CI job. It sees only the tools that survive the policy and never sees a token. A denial tells it what was blocked, which rule fired and what to edit.",""],
+  ["Upstream API","","Your staging system. specfence narrows which operations are callable, but the upstream token's own permissions remain the final boundary.",""]]],
+ ["What comes out",[
+  ["Audit JSONL","M5","Append-only, one line per attempted call, with denials included alongside the rule that fired. By default it records hashes of bodies, not the bodies themselves; --record-bodies opts in so a session can be replayed. One file per session, from the path template in the policy.","{ \"ts\", \"session\", \"tool\", \"method\", \"path\", \"decision\",\n  \"rule\", \"status\", \"latency_ms\", \"req_hash\", \"res_hash\" }"],
+  ["Replay in CI","v0.4","specfence replay re-issues a recorded session's allowed calls, in order, against a target environment. It asserts the status and, optionally, the response schema, and exits with codes CI understands. Every agent exploration session becomes a candidate regression test.","specfence replay audit/session-<ts>.jsonl --assert-status --assert-schema"]]]];
+const LADDER='<ol class="ladder"><li><b>deny</b><span>Never exposed, in any mode</span></li><li><b>unlock</b><span>One write route, opened by hand</span></li><li><b>allow</b><span>Exposed, subject to the mode</span></li><li><b>mode default</b><span>read_only: GET and HEAD. safe_writes: unlocked writes. full: deny still applies</span></li></ol><p class="note">Precedence runs left to right: the first match wins. The docs don’t say whether full mode opens a route that matches no rule. The simulator denies it, following the fail-closed rule.</p>';
+$("groups").innerHTML=G.map(([g,rows])=>'<p class="grp">'+esc(g)+"</p>"+rows.map(([n,t,txt,x])=>'<div class="row"><div><h3>'+esc(n)+"</h3>"+(t?'<span class="tag'+(t.startsWith("v")?" later":"")+'">'+esc(t)+"</span>":"")+"</div><div><p>"+esc(txt)+"</p>"+(x==="LADDER"?LADDER:x?"<pre>"+esc(x)+"</pre>":"")+"</div></div>").join("")).join("");
+
+const OOS=[
+ ["Upstream authorization bugs","specfence narrows which operations are callable. It doesn't fix a broken authorization layer behind them."],
+ ["Prompt injection at large","If a fetched response tells the agent to misbehave, specfence limits what misbehaving can reach. It doesn't detect the injection."],
+ ["Malicious OpenAPI documents","v0.1 treats the spec as trusted input. Schema sanitization is planned, not shipped."],
+ ["Network egress in general","specfence governs calls that go through it. It can't stop an agent with a shell from running curl; pair it with sandbox-level egress rules."]];
+$("oos").innerHTML=OOS.map(([n,t])=>'<div class="row"><h3>'+esc(n)+"</h3><p>"+esc(t)+"</p></div>").join("");
+
+const RD=[["Now","Design: docs, ADRs, example policies"],["v0.1","serve and check, stdio, read_only mode, Petstore example"],["v0.2","Audit JSONL, redaction, environment pinning"],["v0.3","safe_writes and unlock, rate limits, session budgets"],["v0.4","replay --assert-status --assert-schema"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
+$("road").innerHTML=RD.map(([v,t],i)=>'<li class="'+(i?"":"now")+'"><b>'+esc(v)+"</b><span>"+esc(t)+"</span></li>").join("");
+
+const start=d=>{if(d&&d.req)S={...S,...d};run()};
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+}
+</script>
+</body>
+</html>

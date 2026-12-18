@@ -1,0 +1,14 @@
+version: 1
+spec: https://petstore3.swagger.io/api/v3/openapi.json
+upstream:
+  base_url: https://petstore3.swagger.io/api/v3
+  allowed_hosts: ["petstore3.swagger.io"]
+mode: read_only
+tools:
+  allow:
+    - "GET /pet/**"
+    - "GET /store/inventory"
+  deny:
+    - "** /user/**"
+audit:
+  path: ./audit/session-{ts}.jsonl

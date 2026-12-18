@@ -1,0 +1,42 @@
+# specfence safety model
+
+This document states what specfence protects against, what it does **not** protect against, and the mechanism behind each guarantee. PRs touching the policy engine, credential handling, or audit must update this file in the same change.
+
+## Threat model
+
+specfence assumes the agent is **competent, non-malicious, and unsupervised** — the profile of an LLM agent in a scheduled CI job. The failures it defends against are the ones that actually happen in that setting:
+
+| # | Threat | Example |
+|---|---|---|
+| T1 | Destructive calls | Agent "cleans up" test data with `DELETE /customers` while exploring |
+| T2 | Environment confusion | A `.env` mixup points the nightly run at production |
+| T3 | Credential exposure | Upstream token ends up in a tool description, a result, or a log the model later reads |
+| T4 | Runaway loops | Retry storm burns rate limits, budget, and downstream queues |
+| T5 | Unaccountable actions | "What did the agent actually do last night?" has no answer |
+
+## Explicitly out of scope
+
+Honesty about limits is part of the safety model:
+
+- **Upstream authorization bugs.** specfence narrows *which* operations are callable; it does not fix a broken authz layer behind them. The upstream token's own permissions are the final boundary.
+- **Prompt injection at large.** If a fetched response instructs the agent to misbehave, specfence limits what "misbehaving" can reach — it does not detect the injection.
+- **Malicious OpenAPI documents.** v0.1 assumes the spec is trusted input. Schema sanitization is planned (see roadmap), not shipped.
+- **Network egress in general.** specfence governs calls through itself. It cannot stop an agent with a shell from using `curl`. Pair it with sandbox-level egress rules for that.
+
+## Mechanisms
+
+**M1 — Policy engine (→ T1).** Three modes: `read_only` (GET/HEAD only), `safe_writes` (each write route individually `unlock`-ed), `full` (deny list still enforced). Precedence is `deny` > `unlock` > `allow` > mode default. Route grammar is `"<METHOD|**> <path glob>"`. The decision function is pure and unit-tested in isolation.
+
+**M2 — Environment pinning (→ T2).** `upstream.allowed_hosts` is matched against the *resolved* base URL at startup. No match → the process refuses to start. Fail closed, before the first tool call.
+
+**M3 — Credential isolation (→ T3).** Auth material is read from environment variables and attached upstream-side only. It never appears in tool schemas, tool results, error messages, or audit lines. `audit.redact` JSONPath rules additionally scrub configured request/response fields before anything is written.
+
+**M4 — Budgets (→ T4).** `requests_per_minute` token bucket plus `max_calls_per_session` hard cap. Exceeding either returns a structured denial the agent can reason about ("budget exhausted, stop") instead of an opaque 429 it will retry.
+
+**M5 — Audit (→ T5).** Append-only JSONL, one line per *attempted* call — denials included, with the rule that fired. Default records hashes of bodies, not bodies; `--record-bodies` opts in for replay. Line schema in [`src/audit/README.md`](../src/audit/README.md).
+
+**M6 — Truthful annotations (→ T1, defense in depth).** Each derived MCP tool carries `readOnlyHint` / `destructiveHint` / `idempotentHint` computed from HTTP method and policy, so MCP clients that implement confirmation UX get accurate signals.
+
+## Failure posture
+
+Fail closed, everywhere: unparseable policy → no start; host mismatch → no start; route matching no rule → denied and audited. The safe state is "the agent can do nothing," never "the agent can do everything."

@@ -1,0 +1,122 @@
+# specfence
+
+**Policy-scoped MCP servers from your OpenAPI spec. Deny-by-default. Audited. Built for agents running unattended.**
+
+specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
+
+> **Status: design phase.** This repo currently ships the architecture, the policy format, and the safety model. `v0.1` (read-only serve) is the first milestone — watch the repo to follow the build.
+
+---
+
+## Why this exists
+
+There are a dozen good OpenAPI→MCP converters — FastMCP, Speakeasy, openapi-mcp-generator, Gram, Stainless, Higress. They all answer the same question: *how do I expose my API to an agent?* Their shared default is total exposure: every operation in the spec becomes a callable tool.
+
+That default is fine for a developer supervising a chat session. It is the wrong default for the way agents are actually being deployed in delivery pipelines: **unattended, scheduled, and pointed at systems you can't afford to break.**
+
+Nobody supervises the nightly run. So the interesting question isn't "how do I give the agent my API" — it's:
+
+**How do I stop the agent from calling `DELETE /customers` against the wrong environment at 3 a.m.?**
+
+specfence is not another converter. It's the fence.
+
+## What it does
+
+- **Deny-by-default writes.** `read_only` mode exposes only safe operations. Each write is `unlock`-ed individually, by explicit route. There is no "expose everything" flag, on purpose.
+- **Environment pinning.** The server refuses to start if the upstream URL doesn't match your `allowed_hosts` patterns. Prod hostnames simply cannot be fenced by accident.
+- **Credential isolation.** Tokens come from the environment and are injected upstream-side. The model never sees them — not in tool schemas, not in results, not in the audit log.
+- **Budgets.** Rate limits and per-session call caps, because an agent in a retry loop is a denial-of-service you're paying for twice.
+- **Audit → replay.** Every attempted call becomes a JSONL line. Record a session with bodies, and `specfence replay` re-runs it as a regression test in CI. *Every agent exploration session is a candidate regression test.*
+- **Honest tool metadata.** HTTP method + policy are mapped onto MCP annotations (`readOnlyHint`, `destructiveHint`), so clients that render confirmations get the truth.
+
+## How it works
+
+![An agent's tool call passes through specfence's host pin, policy, budget and credential checks before it reaches a staging API. Denied calls come back to the agent with the reason. Every attempt is written to an audit JSONL log that replays in CI.](docs/diagrams/request-flow.svg)
+
+Every call passes the same checks before any network I/O. A denied call never reaches the upstream: the agent gets back what was blocked, which rule fired and what to edit. For each part explained in depth, plus a simulator that runs calls against the example policy, open [`docs/how-it-works.html`](docs/how-it-works.html) in a browser.
+
+## What it is not
+
+If you want maximum coverage of a trusted API for interactive, supervised use — use FastMCP or openapi-mcp-generator; they're excellent at that. Use specfence when the caller is autonomous, scheduled, or aimed at anything with a blast radius.
+
+## Quickstart (planned syntax — lands in v0.1)
+
+```bash
+# 1. Scaffold a policy from any OpenAPI spec
+npx specfence init --spec https://petstore3.swagger.io/api/v3/openapi.json
+
+# 2. Review specfence.yaml — you'll notice everything mutating is off
+
+# 3. Serve, and register in any MCP client (Claude Code, Cursor, ...)
+npx specfence serve --policy specfence.yaml
+```
+
+## The policy file
+
+`specfence.yaml` is the whole product. Everything the agent can and cannot do is versioned, reviewable, and diffable in one file:
+
+```yaml
+version: 1
+
+spec: ./openapi.json
+upstream:
+  base_url: ${STAGING_URL}
+  allowed_hosts:            # refuse to start against anything else
+    - "*.staging.example.com"
+    - "localhost"
+
+mode: read_only             # read_only | safe_writes | full
+
+tools:
+  allow:
+    - "GET /chargers/**"
+    - "GET /transactions/**"
+  unlock:                   # writes are opt-in, one route at a time
+    - "POST /transactions/*/stop"
+  deny:                     # never exposed, in any mode
+    - "** /admin/**"
+
+auth:
+  type: bearer
+  token: ${API_TOKEN}       # injected upstream-side, invisible to the model
+
+limits:
+  requests_per_minute: 60
+  max_calls_per_session: 200
+
+audit:
+  path: ./audit/session-{ts}.jsonl
+  redact:
+    - "$.body.password"
+```
+
+Rules are checked left to right, and the first match decides:
+
+![Rule precedence: deny, then unlock, then allow, then the mode default. A route that matches no rule is denied and audited.](docs/diagrams/rule-precedence.svg)
+
+See [`docs/safety-model.md`](docs/safety-model.md) for the threat model behind each mechanism, and [`docs/adr/`](docs/adr/) for why it's built this way.
+
+## Flagship example: CitrineOS
+
+The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-core) — the Linux Foundation Energy open-source OCPP 2.0.1 charging station management system, which ships a generated OpenAPI spec. An agent explores a running CSMS read-only, one write (`RemoteStopTransaction`) gets unlocked deliberately, and the recorded session replays as a CI regression test. Walkthrough in [`examples/citrineos/`](examples/citrineos/).
+
+(If EV charging isn't your domain: [`examples/petstore/`](examples/petstore/) is the 60-second generic version.)
+
+## Roadmap
+
+| Version | Scope |
+|---|---|
+| v0.1 | `serve` + `check`, stdio transport, `read_only` mode, Petstore example |
+| v0.2 | Audit JSONL, redaction, environment pinning |
+| v0.3 | `safe_writes` + `unlock`, rate limits, session budgets |
+| v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests |
+| v0.5 | Streamable HTTP transport, CitrineOS flagship example, eval suite |
+| v0.6 | Fence mode for *existing* MCP servers (policy proxy in front of any server) |
+
+## Who's behind this
+
+Built by **Nael Marwan** — QA automation lead, ten years across startups and enterprise SaaS. I build agentic QA systems that run in production, not proof-of-concepts; specfence is the open-source foundation of that work. If your team is putting agents into a delivery pipeline and the words "blast radius" have come up: [LinkedIn — link TBD] · [site — TBD].
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

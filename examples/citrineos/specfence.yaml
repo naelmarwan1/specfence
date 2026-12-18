@@ -1,0 +1,23 @@
+version: 1
+spec: ${CITRINEOS_OPENAPI}          # generated spec exposed by the running CSMS
+upstream:
+  base_url: ${CITRINEOS_URL}
+  allowed_hosts: ["localhost", "127.0.0.1"]
+mode: safe_writes
+tools:
+  allow:
+    - "GET /ocpp/**"
+    - "GET /data/**"
+  unlock:
+    # The one deliberate write in the walkthrough:
+    - "POST /ocpp/evdriver/requestStopTransaction"
+  deny:
+    - "** /data/monitoring/**"
+auth:
+  type: api_key
+  token: ${CITRINEOS_API_KEY}
+limits:
+  requests_per_minute: 30
+  max_calls_per_session: 150
+audit:
+  path: ./audit/citrineos-{ts}.jsonl

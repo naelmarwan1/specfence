@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "docs/how-it-works.html"
+        ],
+        "createdAt": "2026-12-18T22:12:13.261Z",
+        "reason": "Claude's triage: .band sections pad with max(5vw,16px) and clamp(); flagged children are text under single-sided top rules (.trio, table rows), an intentional editorial style, checked visually in the browser"
+      }
+    ]
+  }
+}

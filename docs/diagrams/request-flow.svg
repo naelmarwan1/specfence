@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 610" width="680" role="img" aria-labelledby="title desc">
+<title id="title">How specfence works</title>
+<desc id="desc">An AI agent calls tools over MCP stdio. specfence, built from an OpenAPI spec and a policy file, checks each call: host pinning at startup, the policy decision, budgets, then credential injection. Allowed calls go to the staging upstream API and return results. Denied calls return a structured denial. Every attempt is written to an audit JSONL log that can be replayed in CI as a regression test.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;fill:#14201b}
+.h{font-weight:600}
+.s{font-size:12px;fill:#55615b}
+.box{fill:#f3f5f4;stroke:#9aa5a0;stroke-width:.75}
+.fence{fill:#e8f7f0;stroke:#00a86b;stroke-width:1.5}
+.ft{fill:#00774b}
+.arr{stroke:#6b7570;stroke-width:1.5;fill:none}
+.ok{stroke:#00a86b;stroke-width:1.5;fill:none}
+.no{stroke:#d6336c;stroke-width:1.5;stroke-dasharray:4 3;fill:none}
+.no-head{stroke:#d6336c;stroke-dasharray:none}
+@media (prefers-color-scheme:dark){
+text{fill:#e9f2ee}.s{fill:#9fb5ab}
+.box{fill:#0f1f19;stroke:#4a5f56}
+.fence{fill:#06231a}.ft{fill:#2fd496}
+.arr{stroke:#9fb5ab}
+.no,.no-head{stroke:#f06595}
+}
+</style>
+<defs>
+<marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="arr" d="M2 1L8 5L2 9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+<marker id="ao" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ok" d="M2 1L8 5L2 9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+<marker id="an" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="no no-head" d="M2 1L8 5L2 9" stroke-linecap="round" stroke-linejoin="round"/></marker>
+</defs>
+
+<rect class="box" x="200" y="40" width="130" height="44" rx="8"/>
+<text class="h" x="265" y="62" text-anchor="middle" dominant-baseline="central">OpenAPI spec</text>
+<rect class="box" x="350" y="40" width="130" height="44" rx="8"/>
+<text class="h" x="415" y="62" text-anchor="middle" dominant-baseline="central">specfence.yaml</text>
+<line class="arr" x1="265" y1="84" x2="265" y2="118" marker-end="url(#ag)"/>
+<line class="arr" x1="415" y1="84" x2="415" y2="118" marker-end="url(#ag)"/>
+
+<rect class="fence" x="200" y="120" width="280" height="326" rx="20"/>
+<text class="h ft" x="220" y="144" dominant-baseline="central">specfence</text>
+<text class="s" x="220" y="162" dominant-baseline="central">One runtime, one policy file</text>
+
+<rect class="box" x="220" y="180" width="240" height="54" rx="8"/>
+<text class="h" x="340" y="198" text-anchor="middle" dominant-baseline="central">Host pin</text>
+<text class="s" x="340" y="216" text-anchor="middle" dominant-baseline="central">allowed_hosts, checked at start</text>
+<rect class="box" x="220" y="244" width="240" height="54" rx="8"/>
+<text class="h" x="340" y="262" text-anchor="middle" dominant-baseline="central">Policy decide()</text>
+<text class="s" x="340" y="280" text-anchor="middle" dominant-baseline="central">deny &gt; unlock &gt; allow &gt; mode</text>
+<rect class="box" x="220" y="308" width="240" height="54" rx="8"/>
+<text class="h" x="340" y="326" text-anchor="middle" dominant-baseline="central">Budgets</text>
+<text class="s" x="340" y="344" text-anchor="middle" dominant-baseline="central">Rate limit, session cap</text>
+<rect class="box" x="220" y="372" width="240" height="54" rx="8"/>
+<text class="h" x="340" y="390" text-anchor="middle" dominant-baseline="central">Credential injection</text>
+<text class="s" x="340" y="408" text-anchor="middle" dominant-baseline="central">Token added upstream-side</text>
+
+<rect class="box" x="40" y="244" width="120" height="54" rx="8"/>
+<text class="h" x="100" y="262" text-anchor="middle" dominant-baseline="central">AI agent</text>
+<text class="s" x="100" y="280" text-anchor="middle" dominant-baseline="central">CI or chat</text>
+<line class="arr" x1="160" y1="256" x2="198" y2="256" marker-end="url(#ag)"/>
+<line class="ok" x1="200" y1="271" x2="162" y2="271" marker-end="url(#ao)"/>
+<line class="no" x1="200" y1="286" x2="162" y2="286" marker-end="url(#an)"/>
+
+<rect class="box" x="520" y="244" width="120" height="54" rx="8"/>
+<text class="h" x="580" y="262" text-anchor="middle" dominant-baseline="central">Upstream API</text>
+<text class="s" x="580" y="280" text-anchor="middle" dominant-baseline="central">Staging only</text>
+<line class="ok" x1="480" y1="261" x2="518" y2="261" marker-end="url(#ao)"/>
+<line class="ok" x1="520" y1="281" x2="482" y2="281" marker-end="url(#ao)"/>
+
+<line class="arr" x1="340" y1="446" x2="340" y2="484" marker-end="url(#ag)"/>
+<rect class="box" x="220" y="486" width="240" height="54" rx="8"/>
+<text class="h" x="340" y="504" text-anchor="middle" dominant-baseline="central">Audit JSONL</text>
+<text class="s" x="340" y="522" text-anchor="middle" dominant-baseline="central">Every attempt, denials too</text>
+<line class="arr" x1="460" y1="513" x2="508" y2="513" marker-end="url(#ag)"/>
+<rect class="box" x="510" y="486" width="130" height="54" rx="8"/>
+<text class="h" x="575" y="504" text-anchor="middle" dominant-baseline="central">Replay in CI</text>
+<text class="s" x="575" y="522" text-anchor="middle" dominant-baseline="central">Regression test</text>
+
+<line class="arr" x1="40" y1="574" x2="64" y2="574"/>
+<text class="s" x="72" y="574" dominant-baseline="central">Tool call</text>
+<line class="ok" x1="200" y1="574" x2="224" y2="574"/>
+<text class="s" x="232" y="574" dominant-baseline="central">Allowed, sent upstream</text>
+<line class="no" x1="430" y1="574" x2="454" y2="574"/>
+<text class="s" x="462" y="574" dominant-baseline="central">Denied with reason</text>
+</svg>

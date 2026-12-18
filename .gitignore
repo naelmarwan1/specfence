@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+*.local
+audit/*.jsonl
+.DS_Store
+.impeccable/hook.cache.json
