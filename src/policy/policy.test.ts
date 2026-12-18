@@ -1,0 +1,105 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { decide, parsePolicy, parseRoute, pinHost, PolicyError, resolveAuth } from "./policy.js";
+
+const base = (extra = "") => `
+version: 1
+spec: ./openapi.json
+upstream:
+  base_url: https://api.staging.example.com/v1
+  allowed_hosts: ["*.staging.example.com", "localhost"]
+tools:
+  allow: ["GET /chargers/**", "GET /transactions/**", "** /pets/**"]
+  deny: ["** /chargers/*/secrets"]
+${extra}`;
+const policy = (extra = "", env = {}) => parsePolicy(base(extra), "/repo", env);
+
+test("route globs: ** spans segments, * is one segment, * inside a segment stays in it", () => {
+  const r = (g: string, p: string) => parseRoute(`GET ${g}`).re.test(p);
+  assert.ok(r("/chargers/**", "/chargers"));
+  assert.ok(r("/chargers/**", "/chargers/{id}/connectors"));
+  assert.ok(!r("/chargers/**", "/chargersx"));
+  assert.ok(r("/transactions/*/stop", "/transactions/{id}/stop"));
+  assert.ok(!r("/transactions/*/stop", "/transactions/a/b/stop"));
+  assert.ok(r("/pet/find*", "/pet/findByStatus"));
+  assert.ok(!r("/pet/find*", "/pet/find/x"));
+  assert.ok(r("/**/inventory", "/store/inventory"));
+  assert.ok(r("/", "/") && !r("/", "/x"));
+  assert.ok(r("/a.b", "/a.b") && !r("/a.b", "/aXb"));
+});
+
+test("route grammar is enforced", () => {
+  for (const bad of ["/chargers/**", "GET chargers", "FETCH /x", "GET  /x", "GET /x y"])
+    assert.throws(() => parseRoute(bad), PolicyError, bad);
+  assert.equal(parseRoute("get /x").method, "GET");
+});
+
+test("decide: deny beats allow, in every method", () => {
+  const p = policy();
+  assert.deepEqual(decide(p, "GET", "/chargers/{id}").allow, true);
+  const d = decide(p, "GET", "/chargers/{id}/secrets");
+  assert.equal(d.allow, false);
+  assert.equal(d.rule, "deny: ** /chargers/*/secrets");
+});
+
+test("decide: read_only denies writes even when allow matches", () => {
+  const d = decide(policy(), "DELETE", "/pets/{id}");
+  assert.equal(d.allow, false);
+  assert.equal(d.rule, "mode: read_only");
+  assert.equal(decide(policy(), "HEAD", "/pets/{id}").allow, true);
+});
+
+test("decide: a route that matches no rule is denied", () => {
+  const d = decide(policy(), "GET", "/stations");
+  assert.equal(d.allow, false);
+  assert.equal(d.rule, "no rule matched");
+  assert.match(d.fix ?? "", /tools\.allow/);
+});
+
+test("parse fails closed on anything unexpected", () => {
+  const bad: [string, RegExp][] = [
+    ["version: 2\nspec: x", /version must be 1/],
+    [base("tool:\n  allow: []"), /unknown key in policy: tool/],
+    [base("mode: safe_writes"), /lands in v0\.3/],
+    [base("mode: yolo"), /mode must be/],
+    [base("auth:\n  type: oauth\n  token: x"), /auth\.type/],
+    [base("auth:\n  type: bearer\n  token: x\n  header: X"), /api_key only/],
+    ["version: 1\nspec: x\nupstream:\n  base_url: https://a.example.com", /allowed_hosts/],
+    ["version: 1\nspec: x\nupstream:\n  base_url: ftp://a.example.com\n  allowed_hosts: [a.example.com]", /http or https/],
+    ["version: 1\nspec: x\nupstream:\n  base_url: ${MISSING}\n  allowed_hosts: [x]", /MISSING is not set/],
+    ["version: 1\nspec: [", /not valid YAML/],
+    ["- just a list", /must be a mapping/],
+  ];
+  for (const [text, re] of bad) assert.throws(() => parsePolicy(text, "/repo", {}), re, text);
+});
+
+test("parse substitutes env vars, resolves spec paths, keeps the token unresolved", () => {
+  const p = parsePolicy(
+    "version: 1\nspec: specs/api.json\nupstream:\n  base_url: ${URL}\n  allowed_hosts: [localhost]\nauth:\n  type: bearer\n  token: ${TOKEN}\naudit:\n  path: x",
+    "/repo",
+    { URL: "http://localhost:3000" },
+  );
+  assert.equal(p.spec, "/repo/specs/api.json");
+  assert.equal(p.upstream.base_url, "http://localhost:3000");
+  assert.equal(p.auth?.token, "${TOKEN}");
+  assert.ok(p.warnings.some((w) => /audit/.test(w)));
+  assert.ok(p.warnings.some((w) => /tools\.allow is empty/.test(w)));
+});
+
+test("host pinning: one label per *, port ignored, mismatch refuses to start", () => {
+  const at = (url: string) => parsePolicy(base().replace("https://api.staging.example.com/v1", url), "/repo", {});
+  assert.equal(pinHost(at("https://api.staging.example.com/v1")), "*.staging.example.com");
+  assert.equal(pinHost(at("http://localhost:8080")), "localhost");
+  for (const url of ["https://api.example.com", "https://staging.example.com", "https://a.b.staging.example.com", "https://api.staging.example.com.evil.io"])
+    assert.throws(() => pinHost(at(url)), /refusing to start/, url);
+});
+
+test("auth is resolved from the environment at serve time only", () => {
+  const p = (a: string) => policy(`auth:\n${a}`);
+  assert.deepEqual(resolveAuth(p("  type: bearer\n  token: ${T}"), { T: "abc" }), { header: "Authorization", value: "Bearer abc" });
+  assert.deepEqual(resolveAuth(p("  type: basic\n  token: ${T}"), { T: "u:p" }), { header: "Authorization", value: "Basic dTpw" });
+  assert.deepEqual(resolveAuth(p("  type: api_key\n  token: ${T}"), { T: "k" }), { header: "X-API-Key", value: "k" });
+  assert.deepEqual(resolveAuth(p("  type: api_key\n  token: ${T}\n  header: api_key"), { T: "k" }), { header: "api_key", value: "k" });
+  assert.throws(() => resolveAuth(p("  type: bearer\n  token: ${T}"), {}), /T is not set/);
+  assert.equal(resolveAuth(policy()), undefined);
+});

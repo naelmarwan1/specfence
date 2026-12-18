@@ -179,8 +179,8 @@ td b{display:block}
 </div></section>
 
 <section class="band hero" id="status"><div class="wrap">
-<h2>Where it stands: design phase</h2>
-<p>Written so far: the README, the safety model, three ADRs (a runtime proxy rather than codegen, TypeScript on Node 20+ with the official MCP SDK, writes denied by default) and example policies for Petstore and CitrineOS. The code is a CLI stub. Everything above describes the design, not shipped behaviour.</p>
+<h2>Where it stands: v0.1</h2>
+<p>v0.1 runs: <code>check</code> and <code>serve</code> over stdio in read_only mode, with host pinning and credential injection pulled forward. The policy gate, host pin and credential gate in the simulator work as shown. Budgets (v0.3) and the audit line (v0.2) are still design, as are safe_writes and full mode.</p>
 <ol class="steps" id="road"></ol>
 </div></section>
 
@@ -305,7 +305,7 @@ const OOS=[
  ["Network egress in general","specfence governs calls that go through it. It can't stop an agent with a shell from running curl; pair it with sandbox-level egress rules."]];
 $("oos").innerHTML=OOS.map(([n,t])=>'<div class="row"><h3>'+esc(n)+"</h3><p>"+esc(t)+"</p></div>").join("");
 
-const RD=[["Now","Design: docs, ADRs, example policies"],["v0.1","serve and check, stdio, read_only mode, Petstore example"],["v0.2","Audit JSONL, redaction, environment pinning"],["v0.3","safe_writes and unlock, rate limits, session budgets"],["v0.4","replay --assert-status --assert-schema"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
+const RD=[["v0.1","Shipped: serve and check, stdio, read_only, host pinning, credentials"],["v0.2","Audit JSONL, redaction"],["v0.3","safe_writes and unlock, rate limits, session budgets"],["v0.4","replay --assert-status --assert-schema"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
 $("road").innerHTML=RD.map(([v,t],i)=>'<li class="'+(i?"":"now")+'"><b>'+esc(v)+"</b><span>"+esc(t)+"</span></li>").join("");
 
 const start=d=>{if(d&&d.req)S={...S,...d};run()};

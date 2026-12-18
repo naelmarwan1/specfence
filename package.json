@@ -1,21 +1,39 @@
 {
   "name": "specfence",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Policy-scoped MCP servers from OpenAPI specs. Deny-by-default, audited, built for agents in CI.",
   "license": "Apache-2.0",
   "type": "module",
-  "bin": { "specfence": "dist/cli.js" },
-  "files": ["dist"],
+  "bin": {
+    "specfence": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/cli.ts",
-    "test": "echo \"(tests land with v0.1)\" && exit 0"
+    "test": "node --import tsx --test src/*/*.test.ts"
   },
-  "engines": { "node": ">=20" },
-  "keywords": ["mcp", "openapi", "ai-agents", "qa", "test-automation", "guardrails", "policy"],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "openapi",
+    "ai-agents",
+    "qa",
+    "test-automation",
+    "guardrails",
+    "policy"
+  ],
   "devDependencies": {
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "yaml": "^2.9.1"
   }
 }

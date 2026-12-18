@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: design phase.** This repo currently ships the architecture, the policy format, and the safety model. `v0.1` (read-only serve) is the first milestone — watch the repo to follow the build.
+> **Status: v0.1.** `check` and `serve` work over stdio in `read_only` mode, with host pinning and credential injection. Audit (v0.2), writes and budgets (v0.3) and replay (v0.4) are designed, not built yet. Not on npm yet: run it from source.
 
 ---
 
@@ -39,17 +39,19 @@ Every call passes the same checks before any network I/O. A denied call never re
 
 If you want maximum coverage of a trusted API for interactive, supervised use — use FastMCP or openapi-mcp-generator; they're excellent at that. Use specfence when the caller is autonomous, scheduled, or aimed at anything with a blast radius.
 
-## Quickstart (planned syntax — lands in v0.1)
+## Quickstart (v0.1, from source)
 
 ```bash
-# 1. Scaffold a policy from any OpenAPI spec
-npx specfence init --spec https://petstore3.swagger.io/api/v3/openapi.json
+npm install && npm run build
 
-# 2. Review specfence.yaml — you'll notice everything mutating is off
+# 1. See exactly which operations the policy exposes, and which rule denies the rest
+node dist/cli.js check --policy examples/petstore/specfence.yaml
 
-# 3. Serve, and register in any MCP client (Claude Code, Cursor, ...)
-npx specfence serve --policy specfence.yaml
+# 2. Serve it on stdio and register it in any MCP client (Claude Code shown)
+claude mcp add petstore -- node "$PWD/dist/cli.js" serve --policy "$PWD/examples/petstore/specfence.yaml"
 ```
+
+`specfence init` (scaffold a policy from a spec) and `npx specfence` arrive with the npm release.
 
 ## The policy file
 
@@ -106,8 +108,8 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 
 | Version | Scope |
 |---|---|
-| v0.1 | `serve` + `check`, stdio transport, `read_only` mode, Petstore example |
-| v0.2 | Audit JSONL, redaction, environment pinning |
+| v0.1 | `serve` + `check`, stdio transport, `read_only` mode, Petstore example. **Shipped**, with environment pinning and credential injection pulled forward |
+| v0.2 | Audit JSONL, redaction |
 | v0.3 | `safe_writes` + `unlock`, rate limits, session budgets |
 | v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests |
 | v0.5 | Streamable HTTP transport, CitrineOS flagship example, eval suite |

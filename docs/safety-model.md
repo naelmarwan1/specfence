@@ -40,3 +40,14 @@ Honesty about limits is part of the safety model:
 ## Failure posture
 
 Fail closed, everywhere: unparseable policy → no start; host mismatch → no start; route matching no rule → denied and audited. The safe state is "the agent can do nothing," never "the agent can do everything."
+
+## What v0.1 enforces
+
+v0.1 ships a subset of the mechanisms above. Everything listed here is covered by the tests in `src/*/*.test.ts`.
+
+- **M1, read_only only.** `decide()` applies `deny` > mode default > `allow`, and denies any route that matches no rule. It runs twice: when the tool list is built, and again on every call, so a hidden tool called by name is still denied. `tools.unlock` is parsed but has no effect; `mode: safe_writes` and `mode: full` refuse to start until v0.3. Unknown policy keys refuse to start, so a typo can't silently drop a rule.
+- **M2, pulled forward from v0.2.** `upstream.allowed_hosts` is checked at startup. `*` stands for exactly one DNS label, so `*.staging.example.com` never matches `staging.example.com.evil.io`. The port is ignored.
+- **M3, without redaction.** The token is read from the environment at `serve` time only; `check` never needs it. The auth header is set after every tool argument, so no argument can replace it, and `Accept`, `Content-Type` and `Authorization` header parameters never come from the agent. Redirects are not followed, so the credential can't ride a redirect to another host. Redaction arrives with the audit log in v0.2.
+- **Path arguments stay one segment.** An empty value, `.`, `..`, or anything with `/` or `\` is rejected before any network I/O, so the upstream can't route a call to a path the policy never decided on.
+- **M4 and M5, not yet.** `limits` and `audit` are accepted and reported as warnings by `check` and `serve`; nothing is enforced or written.
+- **M6.** Every exposed tool carries `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`.
