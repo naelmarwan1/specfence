@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.6.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Fence mode puts the same policy in front of an existing MCP server. The CitrineOS walkthrough runs end to end against a live CSMS. Not on npm yet: run it from source.
+> **Status: v0.6.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Fence mode puts the same policy in front of an existing MCP server. The CitrineOS walkthrough runs end to end against a live CSMS. On npm as `specfence` (`npx specfence --help`), or run it from source.
 
 ---
 
@@ -61,7 +61,7 @@ Every call the agent attempts, allowed or denied, is appended to `examples/petst
 
 For an agent in another container or a CI job, `serve --http` serves the same fence over MCP Streamable HTTP on `127.0.0.1:8787/mcp`. Every client sends `Authorization: Bearer $SPECFENCE_TOKEN`, requests naming a foreign `Host` or `Origin` are refused, and each MCP session gets its own call cap, up to `limits.max_sessions` sessions per process.
 
-To fence your own API, `node dist/cli.js init --spec <path|url>` writes a starter `specfence.yaml`: `read_only`, reads allowed by first path segment, and every write listed under `unlock` but commented out. `npx specfence` arrives with the npm release.
+To fence your own API, `node dist/cli.js init --spec <path|url>` writes a starter `specfence.yaml`: `read_only`, reads allowed by first path segment, and every write listed under `unlock` but commented out. Without a checkout, `npx specfence` runs any of these commands, `npx specfence init --spec <path|url>` included.
 
 ## The policy file
 
