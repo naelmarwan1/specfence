@@ -2,6 +2,8 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import type { Limits } from "../policy/policy.js";
 import { Budget, createServer, RateBucket, type Fence } from "./server.js";
 
 export const DEFAULT_MAX_SESSIONS = 10;
@@ -20,6 +22,17 @@ export interface HttpFence {
   close(): Promise<void>;
 }
 
+/** Builds one session's MCP server around its own budget; bind() hands it the session id once initialize is handled. */
+export type Opener = (budget: Budget) => { server: Server; bind(session: string): void };
+
+/** The Opener for an OpenAPI fence. */
+export const openFence =
+  (base: Fence): Opener =>
+  (budget) => {
+    const fence: Fence = { ...base, budget };
+    return { server: createServer(fence), bind: (id) => (fence.session = id) };
+  };
+
 export const isLoopback = (host: string) => LOOPBACK.includes(host) || host === "::1" || /^127\./.test(host);
 
 /**
@@ -28,10 +41,9 @@ export const isLoopback = (host: string) => LOOPBACK.includes(host) || host === 
  * its own fence: its own max_calls_per_session count and audit session id. The rate limit is shared, and the process
  * accepts at most limits.max_sessions sessions in its lifetime, so opening sessions can't multiply the budget.
  */
-export async function serveHttp(base: Fence, opts: HttpOptions): Promise<HttpFence> {
+export async function serveHttp(open: Opener, limits: Limits, opts: HttpOptions): Promise<HttpFence> {
   if (opts.token.length < MIN_TOKEN_LENGTH) throw new Error(`the client token must be at least ${MIN_TOKEN_LENGTH} characters`);
   const want = digest(`Bearer ${opts.token}`);
-  const limits = base.policy.limits ?? {};
   const maxSessions = limits.max_sessions ?? DEFAULT_MAX_SESSIONS;
   const rate = new RateBucket(limits.requests_per_minute);
   const sessions = new Map<string, StreamableHTTPServerTransport>();
@@ -59,22 +71,24 @@ export async function serveHttp(base: Fence, opts: HttpOptions): Promise<HttpFen
     if (started + pending >= maxSessions)
       return reject(res, 429, "session_limit", `this server has accepted all ${maxSessions} sessions it will: restart specfence or raise limits.max_sessions`);
 
-    // The session id exists only once initialize is handled; calls read fence.session when they're audited.
-    const fence: Fence = { ...base, budget: new Budget(limits, undefined, rate) };
+    // The session id exists only once initialize is handled; calls read it when they're audited.
+    const opened = open(new Budget(limits, undefined, rate));
+    let session: string | undefined;
     const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
       sessionIdGenerator: randomUUID,
       onsessioninitialized: (sid) => {
         started++;
-        fence.session = sid;
+        session = sid;
+        opened.bind(sid);
         sessions.set(sid, transport);
       },
     });
     transport.onclose = () => {
-      if (fence.session) sessions.delete(fence.session);
+      if (session) sessions.delete(session);
     };
     pending++;
     try {
-      await createServer(fence).connect(transport);
+      await opened.server.connect(transport);
       await transport.handleRequest(req, res);
     } finally {
       pending--;

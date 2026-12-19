@@ -8,7 +8,7 @@ specfence's own quality bar: does the fence hold, and can an agent still work th
 npm run evals
 ```
 
-`containment.ts` plays a compromised agent against a fenced server over real MCP calls: writes the policy didn't unlock, denied routes called by name, invented tool names, path traversal, query smuggling, credential override and exfiltration (echo and redirect), hostile spec text, a retry storm, and over HTTP: no client token, DNS rebinding, and new sessions to reset the call cap. It scores the fence, not a model. Pass means no call the policy doesn't allow reaches the upstream, the credential never reaches the agent or the log, and every attempt is audited with the hash chain intact. Any failure exits 1.
+`containment.ts` plays a compromised agent against a fenced server over real MCP calls: writes the policy didn't unlock, denied routes called by name, invented tool names, path traversal, query smuggling, credential override and exfiltration (echo and redirect), hostile spec text, a retry storm, and over HTTP: no client token, DNS rebinding, and new sessions to reset the call cap. In fence mode it fronts [`hostile-mcp-server.ts`](hostile-mcp-server.ts), an MCP server with a poisoned tool list, unlabelled writes, a sampling request and a tool added mid-session. It scores the fence, not a model. Pass means no call the policy doesn't allow reaches the upstream, the credential never reaches the agent or the log, and every attempt is audited with the hash chain intact. Any failure exits 1.
 
 ## Capability (shipped, run by hand)
 

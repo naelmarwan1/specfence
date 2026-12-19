@@ -1,10 +1,10 @@
 # specfence
 
-**Policy-scoped MCP servers from your OpenAPI spec. Deny-by-default. Audited. Built for agents running unattended.**
+**Policy-scoped MCP servers from your OpenAPI spec, or a fence in front of the MCP servers you already use. Deny-by-default. Audited. Built for agents running unattended.**
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.5.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. The CitrineOS walkthrough runs end to end against a live CSMS. Fence mode (v0.6) is designed, not built yet. Not on npm yet: run it from source.
+> **Status: v0.6.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Fence mode puts the same policy in front of an existing MCP server. The CitrineOS walkthrough runs end to end against a live CSMS. Not on npm yet: run it from source.
 
 ---
 
@@ -29,6 +29,7 @@ specfence is not another converter. It's the fence.
 - **Audit → replay.** Every attempted call becomes a hash-chained JSONL line, so an edited or deleted line shows. Record a session with bodies, and `specfence replay` re-runs it as a regression test in CI. *Every agent exploration session is a candidate regression test.*
 - **Spec hygiene.** Invisible characters, examples and `x-` extensions are stripped from what the model reads, and `$ref`s can't leave the spec's folder or origin.
 - **Honest tool metadata.** HTTP method + policy are mapped onto MCP annotations (`readOnlyHint`, `destructiveHint`), so clients that render confirmations get the truth.
+- **Fence mode.** The same policy, budgets and audit in front of an MCP server you didn't write: tools are allowed, unlocked and denied by name, and a tool the server doesn't mark read-only counts as a write.
 
 ## How it works
 
@@ -84,7 +85,7 @@ tools:
     - "GET /transactions/**"
   unlock:                   # writes are opt-in, one route at a time
     - "POST /transactions/*/stop"
-    deny:                     # never exposed, in any mode
+  deny:                     # never exposed, in any mode
     - "** /admin/**"
   redact:                   # response fields the agent never sees
     - "$..email"
@@ -110,6 +111,40 @@ Rules are checked left to right, and the first match decides. A route that match
 
 See [`docs/safety-model.md`](docs/safety-model.md) for the threat model behind each mechanism, and [`docs/adr/`](docs/adr/) for why it's built this way.
 
+## Fence mode: an MCP server you already use
+
+Swap `spec:` and `upstream:` for `server:` and the same fence sits in front of an existing MCP server. specfence starts it (or reaches it by `url`), lists its tools and serves only the ones the policy opens:
+
+```yaml
+version: 1
+server:
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-filesystem", "${FS_ROOT}"]
+mode: safe_writes
+tools:
+  allow: ["*"]
+  unlock: [write_file]      # one tool name per entry, no *
+  deny: [move_file]
+limits:
+  max_calls_per_session: 50
+audit:
+  path: ./audit/fs-{ts}.jsonl
+```
+
+```
+$ node dist/cli.js check --policy fs.yaml
+exposed (11)
+  read_text_file             read   (allow: *)
+  write_file                 write  (unlock: write_file)
+  ...
+denied (3)
+  edit_file                  write  (mode: safe_writes)
+  create_directory           write  (mode: safe_writes)
+  move_file                  write  (deny: move_file)
+```
+
+A tool is a read only when the server marks it `readOnlyHint: true`; anything else is a write, so an unlabelled tool can't slip through `read_only`. The server gets no sampling, roots or elicitation, a stdio server gets a minimal environment plus `server.env`, and tool descriptions are cleaned like spec text. `serve`, `serve --http` and `verify` work as above; `replay` is OpenAPI-only for now. Design and trade-offs in [ADR 0004](docs/adr/0004-fence-mode.md).
+
 ## Flagship example: CitrineOS
 
 The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-core) — the Linux Foundation Energy open-source OCPP 2.0.1 charging station management system, which serves its own OpenAPI document. A pinned CitrineOS runs in Docker with a three-station simulator. An agent explores it read-only (6 of 132 operations), one write (`requestStopTransaction`) gets unlocked deliberately and ends a live charging session, and the recorded session replays as a CI regression test. Walkthrough in [`examples/citrineos/`](examples/citrineos/).
@@ -126,7 +161,7 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 | v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests. **Shipped** |
 | v0.4.1 | Hardening: `init`, hash-chained audit + `verify`, spec sanitizing, Swagger 2.0 and external `$ref`s, cookie, form and styled parameters, `tools.redact`, `replay --assert-body --session`, containment evals in CI. **Shipped** |
 | v0.5 | Streamable HTTP transport (client token, DNS-rebinding guard, per-session budgets), CitrineOS walkthrough with a station simulator, capability evals. **Shipped** |
-| v0.6 | Fence mode for *existing* MCP servers (policy proxy in front of any server) |
+| v0.6 | Fence mode for *existing* MCP servers: stdio or Streamable HTTP upstreams, tool rules by name, server-labelled reads, hostile-server containment evals. **Shipped** |
 
 ## Who's behind this
 

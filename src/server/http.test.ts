@@ -10,7 +10,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Audit, verifyChain } from "../audit/audit.js";
 import { parsePolicy } from "../policy/policy.js";
 import { operations } from "../spec/spec.js";
-import { serveHttp, type HttpFence } from "./http.js";
+import { openFence, serveHttp, type HttpFence } from "./http.js";
 
 const TOKEN = "t".repeat(40);
 const spec = { openapi: "3.0.3", paths: { "/pets": { get: { operationId: "listPets", tags: ["pets"] } } } };
@@ -34,7 +34,7 @@ async function start(limits: string): Promise<{ http: HttpFence; audit: Audit }>
     {},
   );
   const audit = new Audit(join(mkdtempSync(join(tmpdir(), "specfence-http-")), "a.jsonl"));
-  return { http: await serveHttp({ policy, operations: operations(spec), audit }, { host: "127.0.0.1", port: 0, token: TOKEN }), audit };
+  return { http: await serveHttp(openFence({ policy, operations: operations(spec), audit }), policy.limits ?? {}, { host: "127.0.0.1", port: 0, token: TOKEN }), audit };
 }
 
 async function connect(url: string, token = TOKEN): Promise<Client> {
@@ -72,7 +72,7 @@ test("http: the token, the Host header and the Origin are checked before anythin
     assert.equal((await raw(http.url.replace("/mcp", "/other"), auth)).status, 404);
     assert.equal((await raw(http.url, { ...auth, origin: `http://localhost:${port}` })).status, 200);
     await assert.rejects(connect(http.url, "nope".repeat(10)));
-    await assert.rejects(serveHttp({} as never, { host: "127.0.0.1", port: 0, token: "short" }), /at least 32/);
+    await assert.rejects(serveHttp({} as never, {}, { host: "127.0.0.1", port: 0, token: "short" }), /at least 32/);
   } finally {
     await http.close();
   }

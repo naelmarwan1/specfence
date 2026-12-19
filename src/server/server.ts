@@ -4,9 +4,9 @@ import { parseBody, REDACTED, redact, type Attempt, type Audit, type Step } from
 import { decide, READS, type Decision, type Limits, type Policy } from "../policy/policy.js";
 import { inputSchema, type Operation, type Param } from "../spec/spec.js";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 const MAX_BODY = 100_000; // characters of upstream response handed to the model
-const TIMEOUT_MS = 30_000;
+export const TIMEOUT_MS = 30_000;
 
 export interface Fence {
   policy: Policy;
@@ -117,23 +117,27 @@ export async function callTool(fence: Fence, plans: Plan[], name: string, args: 
 
 /** callTool, plus the attempt as the audit log saw it: replay reads the status and the response from it. */
 export async function call(fence: Fence, plans: Plan[], name: string, args: Record<string, unknown>): Promise<{ result: CallToolResult; attempt: Attempt }> {
-  const audit = fence.audit;
   const a: Attempt = { ts: new Date().toISOString(), tool: name, method: null, path: null, decision: "deny", rule: "unknown tool", status: null, latency_ms: null, args };
+  return { result: await audited(fence.audit, fence.session, a, () => run(fence, plans, a)), attempt: a };
+}
+
+/** Runs a call and records its attempt before the result is returned. Shared by both kinds of fence. */
+export async function audited(audit: Audit | undefined, session: string | undefined, a: Attempt, run: () => Promise<CallToolResult>): Promise<CallToolResult> {
   const unavailable = () => {
     a.error = "audit_unavailable";
     const reason = `the audit log stopped accepting writes (${audit?.failed}); every call is denied until specfence restarts`;
-    return { result: error({ error: "audit_unavailable", tool: name, reason }), attempt: a };
+    return error({ error: "audit_unavailable", tool: a.tool, reason });
   };
   if (audit?.failed) return unavailable();
-  const result = await run(fence, plans, a);
-  if (!audit) return { result, attempt: a };
+  const result = await run();
+  if (!audit) return result;
   try {
-    audit.record(a, fence.session);
+    audit.record(a, session);
   } catch (e) {
     audit.failed = (e as Error).message;
     return unavailable(); // fail closed: the agent gets nothing the log didn't record
   }
-  return { result, attempt: a };
+  return result;
 }
 
 async function run(fence: Fence, plans: Plan[], a: Attempt): Promise<CallToolResult> {
@@ -193,7 +197,7 @@ async function run(fence: Fence, plans: Plan[], a: Attempt): Promise<CallToolRes
 }
 
 /** tools.redact: response fields the agent never sees. Paths apply to { "body": <response> }; a response that isn't JSON passes through. */
-function hide(text: string, paths: Step[][]): string {
+export function hide(text: string, paths: Step[][]): string {
   if (paths.length === 0) return text;
   const body = parseBody(text);
   if (typeof body !== "object" || body === null) return text;
@@ -291,10 +295,10 @@ export function queryPairs(p: Param, v: unknown): [string, string][] {
   return [[p.name, v.map(flat).join(p.style === "spaceDelimited" ? " " : p.style === "pipeDelimited" ? "|" : ",")]];
 }
 
-function error(detail: Record<string, unknown>): CallToolResult {
+export function error(detail: Record<string, unknown>): CallToolResult {
   return { isError: true, content: [{ type: "text", text: JSON.stringify(detail, null, 2) }] };
 }
 
-function clip(s: string): string {
+export function clip(s: string): string {
   return s.length > MAX_BODY ? `${s.slice(0, MAX_BODY)}\n[specfence: response truncated at ${MAX_BODY} characters]` : s;
 }

@@ -8,6 +8,8 @@
  *   specfence verify <audit.jsonl>   check an audit log's hash chain
  *   specfence init --spec <path|url> [--policy specfence.yaml] [--base-url <url>] [--force]   scaffold a policy
  *
+ * A policy with server: instead of spec: is fence mode (ADR 0004): the same fence in front of an existing MCP server.
+ *
  * See README.md and docs/adr/.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,21 +18,24 @@ import { scaffold } from "./init/init.js";
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Audit, verifyChain } from "./audit/audit.js";
-import { loadPolicy, parsePolicy, pinHost, PolicyError, READS, resolveAuth, type Policy, type Route } from "./policy/policy.js";
+import { loadAnyPolicy, loadPolicy, parsePolicy, pinHost, PolicyError, READS, resolveAuth, type FencePolicy, type Policy, type Route, type ToolRule } from "./policy/policy.js";
+import { connectUpstream, createProxyServer, openProxy, pinServerHost, planTools, type ProxyFence, type Upstream } from "./proxy/proxy.js";
 import { ReplayError, readSession, replay } from "./replay/replay.js";
-import { DEFAULT_MAX_SESSIONS, isLoopback, MIN_TOKEN_LENGTH, serveHttp } from "./server/http.js";
+import { DEFAULT_MAX_SESSIONS, isLoopback, MIN_TOKEN_LENGTH, openFence, serveHttp } from "./server/http.js";
 import { createServer, plan, VERSION, type Fence } from "./server/server.js";
 import { danglingRefs, INVISIBLE, loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
 
-const USAGE = `specfence ${VERSION}: policy-scoped MCP servers from OpenAPI specs
+const USAGE = `specfence ${VERSION}: policy-scoped MCP servers from OpenAPI specs, or a fence in front of an existing MCP server
 
 Usage:
   specfence init --spec <path|url>            scaffold specfence.yaml from a spec: read_only, every write closed
-  specfence check [--policy specfence.yaml]   validate the policy against the spec and print the effective tool list
+  specfence check [--policy specfence.yaml]   validate the policy against the spec (or the server's tools) and print the effective tool list
   specfence serve [--policy specfence.yaml]   run the fenced MCP server on stdio, or on Streamable HTTP with --http
   specfence replay <audit.jsonl> [--policy specfence.yaml]
                                               re-issue a recorded session's allowed calls through the fence, in order
   specfence verify <audit.jsonl>              check an audit log's hash chain; prints the last line's hash to pin elsewhere
+
+A policy with server: instead of spec: fences an existing MCP server (fence mode); replay is OpenAPI-only for now.
 
 Options:
   -p, --policy <file>   policy file (default: specfence.yaml)
@@ -85,6 +90,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "replay" || command === "verify") {
     if (rest.length !== 1) throw new UsageError(`${command} takes one audit log: specfence ${command} <audit.jsonl>`);
     if (command === "verify") return verify(rest[0]);
+    if (fenceMode(values.policy)) throw new ReplayError("replay works with OpenAPI policies only so far; a fence-mode session can be checked with specfence verify");
     return replayCommand(values.policy, rest[0], {
       assertStatus: values["assert-status"] === true,
       assertSchema: values["assert-schema"] === true,
@@ -93,12 +99,18 @@ async function main(argv: string[]): Promise<number> {
     });
   }
   if (rest.length) throw new UsageError(`unexpected argument: ${rest[0]}`);
-  if (command === "check") return check(values.policy);
+  if (command === "check") {
+    const fenced = fenceMode(values.policy);
+    return fenced ? checkMcp(fenced) : check(values.policy);
+  }
   if (command === "serve") {
-    if (!values.http) return serve(values.policy, values["record-bodies"] === true);
+    const fenced = fenceMode(values.policy);
     const port = Number(values.port ?? 8787);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`--port must be 0 to 65535, got ${values.port}`);
-    return serveOverHttp(values.policy, values["record-bodies"] === true, values.host ?? "127.0.0.1", port);
+    const http = values.http ? { host: values.host ?? "127.0.0.1", port } : undefined;
+    if (fenced) return serveMcp(fenced, values["record-bodies"] === true, http);
+    if (!http) return serve(values.policy, values["record-bodies"] === true);
+    return serveOverHttp(values.policy, values["record-bodies"] === true, http.host, http.port);
   }
   throw new UsageError(`unknown command "${command}"; run specfence --help`);
 }
@@ -128,9 +140,8 @@ async function check(file: string): Promise<number> {
   out(`policy    ${file} (mode ${policy.mode})`);
   out(`upstream  ${policy.upstream.base_url}  pinned by "${pinned}"`);
   out(`spec      ${policy.spec}  ${ops.length} operations`);
-  const l = policy.limits;
-  out(`limits    ${l ? [l.requests_per_minute && `${l.requests_per_minute}/min`, l.max_calls_per_session && `${l.max_calls_per_session} calls per session`, l.max_sessions && `${l.max_sessions} sessions (--http)`].filter(Boolean).join(", ") || "none" : "none"}`);
-  out(`audit     ${policy.audit ? `${policy.audit.path}  redacting ${policy.audit.redact.length} path(s)` : "none"}`);
+  out(`limits    ${limitsLine(policy.limits)}`);
+  out(`audit     ${auditLine(policy.audit)}`);
   out(`\nexposed (${exposed.length})`);
   out(exposed.length ? exposed.map(row).join("\n") : "  none");
   out(`\ndenied (${denied.length})`);
@@ -152,6 +163,12 @@ function authNote(policy: Policy): string[] {
 async function fence(file: string, recordBodies: boolean): Promise<{ fence: Fence; pinned: string }> {
   const { policy, pinned, ops, openapi } = await load(file);
   const auth = resolveAuth(policy);
+  const audit = openAudit(policy, recordBodies);
+  return { fence: { policy, operations: ops, auth, audit, openapi }, pinned };
+}
+
+/** Opens the audit log, or refuses to start; logs the policy's warnings. */
+function openAudit(policy: Policy | FencePolicy, recordBodies: boolean): Audit | undefined {
   if (recordBodies && !policy.audit) throw new UsageError("--record-bodies needs audit.path in the policy");
   let audit: Audit | undefined;
   try {
@@ -161,7 +178,90 @@ async function fence(file: string, recordBodies: boolean): Promise<{ fence: Fenc
   }
   for (const w of policy.warnings) log(`warning: ${w}`);
   if (audit) log(`audit: ${audit.file} (session ${audit.session}${recordBodies ? ", bodies recorded" : ", hashes only"})`);
-  return { fence: { policy, operations: ops, auth, audit, openapi }, pinned };
+  return audit;
+}
+
+/** The fence-mode policy in this file, or undefined for an OpenAPI policy. */
+function fenceMode(file: string): FencePolicy | undefined {
+  const p = loadAnyPolicy(file);
+  return p.kind === "mcp" ? p.policy : undefined;
+}
+
+async function connect(policy: FencePolicy): Promise<Upstream> {
+  try {
+    return await connectUpstream(policy);
+  } catch (e) {
+    if (e instanceof PolicyError) throw e;
+    throw new PolicyError(`refusing to start: cannot connect to the fenced MCP server: ${(e as Error).message}`);
+  }
+}
+
+const limitsLine = (l: Policy["limits"]) =>
+  l ? [l.requests_per_minute && `${l.requests_per_minute}/min`, l.max_calls_per_session && `${l.max_calls_per_session} calls per session`, l.max_sessions && `${l.max_sessions} sessions (--http)`].filter(Boolean).join(", ") || "none" : "none";
+const auditLine = (a: Policy["audit"]) => (a ? `${a.path}  redacting ${a.redact.length} path(s)` : "none");
+
+/** check, in fence mode: starts or reaches the server, lists its tools, and shows what the policy makes of each. */
+async function checkMcp(policy: FencePolicy): Promise<number> {
+  const pinned = pinServerHost(policy);
+  const upstream = await connect(policy);
+  try {
+    const tools = await upstream.tools();
+    const plans = planTools(policy, tools);
+    const exposed = plans.filter((p) => p.decision.allow);
+    const denied = plans.filter((p) => !p.decision.allow);
+    const unused = (rs: ToolRule[], field: string) => rs.filter((r) => !tools.some((t) => r.re.test(t.name))).map((r) => `${field} "${r.raw}" matches no tool on the server`);
+    const invisible = (JSON.stringify(tools).match(INVISIBLE) ?? []).length;
+    const warnings = [...policy.warnings, ...unused(policy.tools.allow, "tools.allow"), ...unused(policy.tools.deny, "tools.deny"), ...unused(policy.tools.unlock, "tools.unlock")];
+    if (invisible) warnings.push(`the server's tool list contains ${invisible} invisible character(s) (zero-width, bidi or tag); they are stripped from what the model sees, but check who wrote this server`);
+    if (exposed.some((p) => p.read)) warnings.push("reads are the tools the server itself marks readOnlyHint: true: review the exposed list, the server's labels decide it");
+
+    const w = Math.max(4, ...plans.map((p) => p.tool.name.length));
+    const row = (p: (typeof plans)[number]) => `  ${p.tool.name.padEnd(w)}  ${p.read ? "read " : "write"}  (${p.decision.rule})`;
+    out(`policy    fence mode, mode ${policy.mode}`);
+    out(`server    ${upstream.label}${pinned ? `  pinned by "${pinned}"` : ""}  ${tools.length} tools`);
+    out(`limits    ${limitsLine(policy.limits)}`);
+    out(`audit     ${auditLine(policy.audit)}`);
+    out(`\nexposed (${exposed.length})`);
+    out(exposed.length ? exposed.map(row).join("\n") : "  none");
+    out(`\ndenied (${denied.length})`);
+    out(denied.length ? denied.map(row).join("\n") : "  none");
+    if (warnings.length) out(`\nwarnings\n${warnings.map((x) => `  ${x}`).join("\n")}`);
+  } finally {
+    await upstream.close();
+  }
+  return 0;
+}
+
+/** serve, in fence mode: the server behind the fence is shared by every session; stopping specfence stops it too. */
+async function serveMcp(policy: FencePolicy, recordBodies: boolean, http?: { host: string; port: number }): Promise<number> {
+  const token = http && httpToken();
+  const pinned = pinServerHost(policy);
+  const audit = openAudit(policy, recordBodies);
+  const upstream = await connect(policy);
+  const plans = planTools(policy, await upstream.tools());
+  const exposed = plans.filter((p) => p.decision.allow);
+  const writes = exposed.filter((p) => !p.read).length;
+  log(`specfence ${VERSION}: fencing ${exposed.length} of ${plans.length} tools (${writes} write${writes === 1 ? "" : "s"}, mode ${policy.mode}) of ${upstream.label}${pinned ? ` (pinned by "${pinned}")` : ""}`);
+  const base: ProxyFence = { policy, upstream, audit };
+  const stop = () => void upstream.close().finally(() => process.exit(0));
+  if (!http) {
+    await createProxyServer(base).connect(new StdioServerTransport());
+    process.stdin.once("end", stop); // the agent hung up: stop the server behind the fence too
+    return -1;
+  }
+  if (!isLoopback(http.host)) log(`warning: binding ${http.host} exposes the fence beyond this machine over plain HTTP; the token is the only lock, so put TLS in front`);
+  const h = await serveHttp(openProxy(base), policy.limits ?? {}, { ...http, token: token! });
+  const sessions = policy.limits?.max_sessions ?? DEFAULT_MAX_SESSIONS;
+  log(`listening on ${h.url}, at most ${sessions} session${sessions === 1 ? "" : "s"}; stop with Ctrl-C`);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void h.close().then(stop));
+  return -1;
+}
+
+function httpToken(): string {
+  const token = process.env.SPECFENCE_TOKEN ?? "";
+  if (token.length < MIN_TOKEN_LENGTH)
+    throw new UsageError(`serve --http needs SPECFENCE_TOKEN, at least ${MIN_TOKEN_LENGTH} characters (openssl rand -hex 32): every client must send it`);
+  return token;
 }
 
 async function serve(file: string, recordBodies: boolean): Promise<number> {
@@ -176,13 +276,11 @@ async function serve(file: string, recordBodies: boolean): Promise<number> {
 }
 
 async function serveOverHttp(file: string, recordBodies: boolean, host: string, port: number): Promise<number> {
-  const token = process.env.SPECFENCE_TOKEN ?? "";
-  if (token.length < MIN_TOKEN_LENGTH)
-    throw new UsageError(`serve --http needs SPECFENCE_TOKEN, at least ${MIN_TOKEN_LENGTH} characters (openssl rand -hex 32): every client must send it`);
+  const token = httpToken();
   const { fence: f, pinned } = await fence(file, recordBodies);
   const { policy, operations: ops } = f;
   if (!isLoopback(host)) log(`warning: binding ${host} exposes the fence beyond this machine over plain HTTP; the token is the only lock, so put TLS in front`);
-  const http = await serveHttp(f, { host, port, token });
+  const http = await serveHttp(openFence(f), policy.limits ?? {}, { host, port, token });
   const exposed = plan(policy, ops).filter((p) => p.decision.allow);
   const writes = exposed.filter((p) => !READS.includes(p.op.method)).length;
   const sessions = policy.limits?.max_sessions ?? DEFAULT_MAX_SESSIONS;
