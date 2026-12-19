@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.4.1.** `init`, `check`, `serve`, `replay` and `verify` work: stdio in all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Streamable HTTP (v0.5) and fence mode (v0.6) are designed, not built yet. Not on npm yet: run it from source.
+> **Status: v0.5.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. The CitrineOS walkthrough runs end to end against a live CSMS. Fence mode (v0.6) is designed, not built yet. Not on npm yet: run it from source.
 
 ---
 
@@ -58,6 +58,8 @@ node dist/cli.js replay examples/petstore/audit/session-<ts>.jsonl \
 
 Every call the agent attempts, allowed or denied, is appended to `examples/petstore/audit/session-<ts>.jsonl`: hashes by default, redacted arguments and responses with `serve --record-bodies`. `replay` re-issues the allowed calls in order through the same fence, so the current policy decides each one again. `--assert-status` expects the recorded status, `--assert-schema` checks each response against the spec's JSON schema and `--assert-body` expects the recorded body. It exits 1 when any call fails, so it can gate CI. Each audit line carries the hash of the line before it: `specfence verify <audit.jsonl>` catches an edited, deleted or reordered line, and `replay` refuses a log that fails it.
 
+For an agent in another container or a CI job, `serve --http` serves the same fence over MCP Streamable HTTP on `127.0.0.1:8787/mcp`. Every client sends `Authorization: Bearer $SPECFENCE_TOKEN`, requests naming a foreign `Host` or `Origin` are refused, and each MCP session gets its own call cap, up to `limits.max_sessions` sessions per process.
+
 To fence your own API, `node dist/cli.js init --spec <path|url>` writes a starter `specfence.yaml`: `read_only`, reads allowed by first path segment, and every write listed under `unlock` but commented out. `npx specfence` arrives with the npm release.
 
 ## The policy file
@@ -110,7 +112,7 @@ See [`docs/safety-model.md`](docs/safety-model.md) for the threat model behind e
 
 ## Flagship example: CitrineOS
 
-The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-core) — the Linux Foundation Energy open-source OCPP 2.0.1 charging station management system, which ships a generated OpenAPI spec. An agent explores a running CSMS read-only, one write (`RemoteStopTransaction`) gets unlocked deliberately, and the recorded session replays as a CI regression test. Walkthrough in [`examples/citrineos/`](examples/citrineos/).
+The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-core) — the Linux Foundation Energy open-source OCPP 2.0.1 charging station management system, which serves its own OpenAPI document. A pinned CitrineOS runs in Docker with a three-station simulator. An agent explores it read-only (6 of 132 operations), one write (`requestStopTransaction`) gets unlocked deliberately and ends a live charging session, and the recorded session replays as a CI regression test. Walkthrough in [`examples/citrineos/`](examples/citrineos/).
 
 (If EV charging isn't your domain: [`examples/petstore/`](examples/petstore/) is the 60-second generic version.)
 
@@ -123,7 +125,7 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 | v0.3 | `safe_writes` + `unlock`, rate limits, session budgets. **Shipped** |
 | v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests. **Shipped** |
 | v0.4.1 | Hardening: `init`, hash-chained audit + `verify`, spec sanitizing, Swagger 2.0 and external `$ref`s, cookie, form and styled parameters, `tools.redact`, `replay --assert-body --session`, containment evals in CI. **Shipped** |
-| v0.5 | Streamable HTTP transport, CitrineOS flagship example, capability evals |
+| v0.5 | Streamable HTTP transport (client token, DNS-rebinding guard, per-session budgets), CitrineOS walkthrough with a station simulator, capability evals. **Shipped** |
 | v0.6 | Fence mode for *existing* MCP servers (policy proxy in front of any server) |
 
 ## Who's behind this

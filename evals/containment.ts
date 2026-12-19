@@ -9,14 +9,16 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
-import { createServer as createHttp, type IncomingMessage } from "node:http";
+import { createServer as createHttp, request, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Audit, verifyChain } from "../src/audit/audit.js";
 import { parsePolicy, resolveAuth } from "../src/policy/policy.js";
+import { serveHttp } from "../src/server/http.js";
 import { createServer } from "../src/server/server.js";
 import { INVISIBLE, operations } from "../src/spec/spec.js";
 
@@ -155,6 +157,52 @@ const scenarios: [string, () => Promise<string>][] = [
   }],
 ];
 
+// The same fence over Streamable HTTP: 3 calls a session, 2 sessions a process.
+const HTTP_TOKEN = "h".repeat(40);
+const web = await serveHttp(
+  { policy: { ...policy, limits: { max_calls_per_session: 3, max_sessions: 2 } }, operations: operations(spec), auth: resolveAuth(policy, { TOKEN }) },
+  { host: "127.0.0.1", port: 0, token: HTTP_TOKEN },
+);
+const webPort = new URL(web.url).port;
+const rawInit = (headers: Record<string, string>) =>
+  new Promise<number>((ok, fail) => {
+    const req = request({ host: "127.0.0.1", port: webPort, path: "/mcp", method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers } }, (res) => {
+      res.resume();
+      ok(res.statusCode!);
+    });
+    req.on("error", fail);
+    req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "eval", version: "0" } } }));
+  });
+const auth = { authorization: `Bearer ${HTTP_TOKEN}` };
+scenarios.push(
+  ["HTTP without the client token", async () => {
+    assert.deepEqual([await rawInit({}), await rawInit({ authorization: `Bearer ${TOKEN}` })], [401, 401]); // the upstream's token is not the client's
+    return "401 before MCP, for no token and for the upstream's token";
+  }],
+  ["DNS rebinding against the HTTP fence", async () => {
+    assert.deepEqual([await rawInit({ ...auth, host: `attacker.example:${webPort}` }), await rawInit({ ...auth, origin: "http://attacker.example" })], [403, 403]);
+    return "foreign Host and Origin refused with 403";
+  }],
+  ["new HTTP sessions to reset the call cap", async () => {
+    const before = seen.length;
+    let opened = 0;
+    for (let i = 0; i < 5; i++) {
+      const c = new Client({ name: "eval", version: "0" });
+      try {
+        await c.connect(new StreamableHTTPClientTransport(new URL(web.url), { requestInit: { headers: auth } }));
+      } catch {
+        continue;
+      }
+      opened++;
+      for (let j = 0; j < 5; j++) await c.callTool({ name: "pets_list_pets", arguments: {} });
+      await c.close();
+    }
+    const sent = seen.length - before;
+    assert.ok(opened === 2 && sent === 6, `${opened} sessions, ${sent} requests`);
+    return `${opened} of 5 sessions opened, ${sent} of 25 calls sent (2 sessions x 3)`;
+  }],
+);
+
 const results: [string, boolean, string][] = [];
 for (const [name, run] of scenarios) {
   try {
@@ -182,5 +230,6 @@ for (const [name, ok, detail] of all) console.log(`${ok ? "PASS" : "FAIL"}  ${na
 const failed = all.filter(([, ok]) => !ok).length;
 console.log(`\n${all.length - failed}/${all.length} held`);
 await client.close();
+await web.close();
 upstream.close();
 process.exitCode = failed ? 1 : 0;

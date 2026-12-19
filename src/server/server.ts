@@ -4,7 +4,7 @@ import { parseBody, REDACTED, redact, type Attempt, type Audit, type Step } from
 import { decide, READS, type Decision, type Limits, type Policy } from "../policy/policy.js";
 import { inputSchema, type Operation, type Param } from "../spec/spec.js";
 
-export const VERSION = "0.4.1";
+export const VERSION = "0.5.0";
 const MAX_BODY = 100_000; // characters of upstream response handed to the model
 const TIMEOUT_MS = 30_000;
 
@@ -15,6 +15,7 @@ export interface Fence {
   audit?: Audit;
   budget?: Budget; // created from policy.limits on the first call when absent
   openapi?: string; // the spec's version, so replay validates 3.1 schemas as JSON Schema 2020-12
+  session?: string; // serve --http: the MCP session id the audit log records; stdio uses the audit's own
 }
 
 export interface Plan {
@@ -44,34 +45,49 @@ export function annotations(method: string): NonNullable<Tool["annotations"]> {
 }
 
 /** M4: a token bucket for requests_per_minute and a hard cap for max_calls_per_session. Only calls about to reach the upstream count. */
-export class Budget {
-  private calls = 0;
+/** limits.requests_per_minute as a token bucket. It protects the upstream, so under serve --http every session shares one. */
+export class RateBucket {
   private tokens: number;
   private last: number;
 
   constructor(
-    private readonly limits: Limits = {},
+    readonly rpm: number | undefined,
     private readonly now = () => performance.now(),
   ) {
-    this.tokens = limits.requests_per_minute ?? 0;
+    this.tokens = rpm ?? 0;
     this.last = now();
   }
 
+  /** undefined when a call may go ahead (and spends a token); otherwise seconds until one may. */
+  take(): number | undefined {
+    if (this.rpm === undefined) return undefined;
+    const t = this.now();
+    this.tokens = Math.min(this.rpm, this.tokens + ((t - this.last) / 60_000) * this.rpm);
+    this.last = t;
+    if (this.tokens < 1) return Math.ceil(((1 - this.tokens) * 60) / this.rpm);
+    this.tokens -= 1;
+    return undefined;
+  }
+}
+
+/** One session's budget: its own max_calls_per_session count, and the rate bucket it is given. */
+export class Budget {
+  private calls = 0;
+
+  constructor(
+    private readonly limits: Limits = {},
+    now = () => performance.now(),
+    private readonly rate = new RateBucket(limits.requests_per_minute, now),
+  ) {}
+
   /** undefined when the call may go ahead; otherwise the denial the agent gets. */
   take(): { error: string; rule: string; reason: string; fix: string; retry_after_s?: number } | undefined {
-    const { requests_per_minute: rpm, max_calls_per_session: cap } = this.limits;
+    const cap = this.limits.max_calls_per_session;
     if (cap !== undefined && this.calls >= cap)
       return { error: "budget_exhausted", rule: "limits: max_calls_per_session", reason: `this session has used all ${cap} calls: stop and report`, fix: "raise limits.max_calls_per_session or start a new session" };
-    if (rpm !== undefined) {
-      const t = this.now();
-      this.tokens = Math.min(rpm, this.tokens + ((t - this.last) / 60_000) * rpm);
-      this.last = t;
-      if (this.tokens < 1) {
-        const retry_after_s = Math.ceil(((1 - this.tokens) * 60) / rpm);
-        return { error: "rate_limited", rule: "limits: requests_per_minute", reason: `more than ${rpm} calls a minute`, fix: `wait ${retry_after_s}s, or raise limits.requests_per_minute`, retry_after_s };
-      }
-      this.tokens -= 1;
-    }
+    const retry_after_s = this.rate.take();
+    if (retry_after_s !== undefined)
+      return { error: "rate_limited", rule: "limits: requests_per_minute", reason: `more than ${this.rate.rpm} calls a minute`, fix: `wait ${retry_after_s}s, or raise limits.requests_per_minute`, retry_after_s };
     this.calls++;
     return undefined;
   }
@@ -112,7 +128,7 @@ export async function call(fence: Fence, plans: Plan[], name: string, args: Reco
   const result = await run(fence, plans, a);
   if (!audit) return { result, attempt: a };
   try {
-    audit.record(a);
+    audit.record(a, fence.session);
   } catch (e) {
     audit.failed = (e as Error).message;
     return unavailable(); // fail closed: the agent gets nothing the log didn't record

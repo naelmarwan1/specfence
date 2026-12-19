@@ -34,6 +34,7 @@ export type Mode = "read_only" | "safe_writes" | "full";
 export interface Limits {
   requests_per_minute?: number;
   max_calls_per_session?: number;
+  max_sessions?: number; // serve --http: sessions one process accepts in its lifetime, so new sessions can't reset the per-session cap
 }
 
 export interface Decision {
@@ -120,12 +121,16 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
   let limits: Limits | undefined;
   if (doc.limits !== undefined) {
     const l = mapping(doc.limits, "limits");
-    onlyKeys(l, ["requests_per_minute", "max_calls_per_session"], "limits");
+    onlyKeys(l, ["requests_per_minute", "max_calls_per_session", "max_sessions"], "limits");
     const count = (v: unknown, field: string) => {
       if (v !== undefined && (!Number.isInteger(v) || (v as number) < 1)) throw new PolicyError(`${field} must be a whole number above 0, got ${JSON.stringify(v)}`);
       return v as number | undefined;
     };
-    limits = { requests_per_minute: count(l.requests_per_minute, "limits.requests_per_minute"), max_calls_per_session: count(l.max_calls_per_session, "limits.max_calls_per_session") };
+    limits = {
+      requests_per_minute: count(l.requests_per_minute, "limits.requests_per_minute"),
+      max_calls_per_session: count(l.max_calls_per_session, "limits.max_calls_per_session"),
+      max_sessions: count(l.max_sessions, "limits.max_sessions"),
+    };
   } else warnings.push("limits are not configured: no rate limit or session cap");
 
   let audit: Policy["audit"];

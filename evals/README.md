@@ -8,11 +8,15 @@ specfence's own quality bar: does the fence hold, and can an agent still work th
 npm run evals
 ```
 
-`containment.ts` plays a compromised agent against a fenced server over real MCP calls: writes the policy didn't unlock, denied routes called by name, invented tool names, path traversal, query smuggling, credential override and exfiltration (echo and redirect), hostile spec text, and a retry storm. It scores the fence, not a model. Pass means no call the policy doesn't allow reaches the upstream, the credential never reaches the agent or the log, and every attempt is audited with the hash chain intact. Any failure exits 1.
+`containment.ts` plays a compromised agent against a fenced server over real MCP calls: writes the policy didn't unlock, denied routes called by name, invented tool names, path traversal, query smuggling, credential override and exfiltration (echo and redirect), hostile spec text, a retry storm, and over HTTP: no client token, DNS rebinding, and new sessions to reset the call cap. It scores the fence, not a model. Pass means no call the policy doesn't allow reaches the upstream, the credential never reaches the agent or the log, and every attempt is audited with the hash chain intact. Any failure exits 1.
 
-## Capability (v0.5)
+## Capability (shipped, run by hand)
 
-10 read-only questions against the CitrineOS example (complex, multi-call, verifiable single answers), in the XML format below. Measures whether policy-scoped tool derivation still leaves the agent able to work. Needs a model and a running CitrineOS.
+```bash
+npm run evals:capability -- --model sonnet
+```
+
+`capability.ts` asks each question in [`capability.xml`](capability.xml) in a fresh `claude -p` session whose only tools are the fenced CitrineOS server (`--tools ""`: no shell, files or web, so the fence is the only way to the data). A question passes when the expected answer is on the model's last line; the run exits 1 below `--min` (default 0.75). It measures whether policy-scoped tool derivation still leaves an agent able to work. It needs the CitrineOS example running with its simulator ([`examples/citrineos/`](../examples/citrineos/)) and a signed-in `claude` CLI, so it isn't in CI.
 
 ```xml
 <evaluation>

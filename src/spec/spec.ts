@@ -204,8 +204,9 @@ export function inputSchema(op: Operation): Record<string, unknown> {
 
 /** `<tag>_<operationId>` in snake_case; method and path when there is no operationId. */
 export function toolName(method: string, path: string, op: Doc): string {
-  const id = typeof op.operationId === "string" && op.operationId ? op.operationId : `${method} ${path}`;
   const tag = Array.isArray(op.tags) && typeof op.tags[0] === "string" ? snake(op.tags[0]) : "";
+  const fromPath = () => `${method} ${path.split("/").filter((s) => !tag || snake(s) !== tag).join("/")}`;
+  const id = typeof op.operationId === "string" && op.operationId ? op.operationId : fromPath();
   const base = snake(id);
   return (tag && !base.startsWith(`${tag}_`) ? `${tag}_${base}` : base).slice(0, 60) || "operation";
 }
@@ -258,6 +259,21 @@ function toResponses(raw: unknown): Operation["responses"] {
 }
 
 /** Inline internal $refs. A reference cycle becomes an open schema ({}), so recursive types never loop. */
+const SCHEMAS = "#/components/schemas/";
+
+const lookup = (doc: Doc, ref: string): unknown =>
+  ref
+    .slice(2)
+    .split("/")
+    .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"))
+    .reduce<any>((o, k) => (o && typeof o === "object" ? o[k] : undefined), doc);
+
+/** Schema $refs that point at nothing. resolve() reads each as an open schema; check lists them. */
+export function danglingRefs(doc: Doc): string[] {
+  const refs = new Set(JSON.stringify(doc).match(/"\$ref":"#\/components\/schemas\/[^"]*"/g) ?? []);
+  return [...refs].map((r) => JSON.parse(`{${r}}`).$ref as string).filter((r) => lookup(doc, r) === undefined).sort();
+}
+
 export function resolve(doc: Doc, node: unknown, seen: ReadonlySet<string> = new Set()): unknown {
   if (Array.isArray(node)) return node.map((n) => resolve(doc, n, seen));
   if (!node || typeof node !== "object") return node;
@@ -265,11 +281,10 @@ export function resolve(doc: Doc, node: unknown, seen: ReadonlySet<string> = new
   if (typeof ref === "string") {
     if (!ref.startsWith("#/")) throw new SpecError(`external $ref is not supported: ${ref}`);
     if (seen.has(ref)) return {};
-    const target = ref
-      .slice(2)
-      .split("/")
-      .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"))
-      .reduce<any>((o, k) => (o && typeof o === "object" ? o[k] : undefined), doc);
+    const target = lookup(doc, ref);
+    // A missing schema only loosens validation, which the upstream still does; a missing parameter or body would
+    // change what is sent, so it refuses to load.
+    if (target === undefined && ref.startsWith(SCHEMAS)) return {};
     if (target === undefined) throw new SpecError(`unresolved $ref: ${ref}`);
     return resolve(doc, target, new Set(seen).add(ref));
   }

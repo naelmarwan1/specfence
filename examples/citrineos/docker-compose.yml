@@ -1,0 +1,59 @@
+# A minimal local CitrineOS for the specfence walkthrough: the OCPP server, its database and its broker.
+# Pinned to CitrineOS v2.1.0. Ports bind to 127.0.0.1 only. The operator UI, Hasura and OCPI are left out.
+#
+#   docker compose -f examples/citrineos/docker-compose.yml up -d
+name: specfence-citrineos
+services:
+  citrine:
+    image: ghcr.io/citrineos/citrineos-server:v2.1.0
+    environment:
+      APP_NAME: all
+      DB_STRATEGY: migrate
+      CITRINEOS_HOST: 0.0.0.0
+      CITRINEOS_DATABASE_HOST: ocpp-db
+      CITRINEOS_MESSAGEBROKER_AMQP_URL: amqp://guest:guest@amqp-broker:5672
+      CITRINEOS_TIMEOUTS_MAXCALLLENGTHSECONDS: "20"
+      CITRINEOS_FILEACCESS_LOCAL_DEFAULTFILEPATH: /usr/local/apps/citrineos/apps/ocpp-server/dist/assets
+      CITRINEOS_SWAGGER_LOGOPATH: /usr/local/apps/citrineos/apps/ocpp-server/dist/assets/logo.png
+    depends_on:
+      ocpp-db: { condition: service_healthy }
+      amqp-broker: { condition: service_healthy }
+    ports:
+      - 127.0.0.1:8080:8080 # REST API and its OpenAPI document
+      - 127.0.0.1:8081:8081 # OCPP websocket, security profile 0: what simulator.ts connects to
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').connect(8080, '127.0.0.1', () => process.exit(0)).on('error', () => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  amqp-broker:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: rabbitmq-diagnostics -q check_port_connectivity
+      interval: 10s
+      timeout: 10s
+      retries: 6
+
+  ocpp-db:
+    image: postgis/postgis:16-3.5
+    platform: linux/amd64
+    environment:
+      POSTGRES_DB: citrine
+      POSTGRES_USER: citrine
+      POSTGRES_PASSWORD: citrine
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U citrine -d citrine"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  pgdata:

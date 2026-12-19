@@ -1,0 +1,20 @@
+<!-- Capability questions for the CitrineOS example (examples/citrineos). Each answer is a fact the simulator's
+     fleet puts into CitrineOS, reachable through the read-only tools the example policy exposes. -->
+<evaluation>
+  <qa_pair>
+    <question>What model does charging station SIM-2 report to CitrineOS?</question>
+    <answer>DC-150</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>What vendor name does charging station SIM-3 report?</question>
+    <answer>specfence-sim</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>What registration status did CitrineOS give charging station SIM-3 at its last boot?</question>
+    <answer>Accepted</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Transaction SIM-2-TX-1 runs on station SIM-2. What is its charging state right now?</question>
+    <answer>Charging</answer>
+  </qa_pair>
+</evaluation>

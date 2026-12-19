@@ -1,6 +1,6 @@
 {
   "name": "specfence",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Policy-scoped MCP servers from OpenAPI specs. Deny-by-default, audited, built for agents in CI.",
   "license": "Apache-2.0",
   "repository": {
@@ -19,7 +19,8 @@
     "dev": "tsx src/cli.ts",
     "test": "node --import tsx --test src/*/*.test.ts",
     "evals": "node --import tsx evals/containment.ts",
-    "prepublishOnly": "npm run build && npm test && npm run evals"
+    "prepublishOnly": "npm run build && npm test && npm run evals",
+    "evals:capability": "npm run build && node --import tsx evals/capability.ts"
   },
   "engines": {
     "node": ">=20"

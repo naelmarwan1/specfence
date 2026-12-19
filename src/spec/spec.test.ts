@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { clean, inputSchema, loadSpec, operations, resolve, SpecError, toolName } from "./spec.js";
+import { clean, danglingRefs, inputSchema, loadSpec, operations, resolve, SpecError, toolName } from "./spec.js";
 
 const doc = {
   openapi: "3.0.3",
@@ -28,7 +28,7 @@ test("operations: one per method, names are <tag>_<operationId> snake_case", () 
   const ops = operations(doc);
   assert.deepEqual(
     ops.map((o) => `${o.method} ${o.path} ${o.name}`),
-    ["GET /pet/{petId} pet_get_pet_by_id", "DELETE /pet/{petId} pet_delete_pet", "GET /store/inventory store_get_store_inventory", "GET /things list_things"],
+    ["GET /pet/{petId} pet_get_pet_by_id", "DELETE /pet/{petId} pet_delete_pet", "GET /store/inventory store_get_inventory", "GET /things list_things"],
   );
 });
 
@@ -52,12 +52,17 @@ test("resolve: a recursive schema stops at the cycle instead of looping", () => 
   assert.equal(node.type, "object");
   assert.deepEqual(node.properties.child, {});
   assert.throws(() => resolve(doc, { $ref: "other.yaml#/X" }), /external \$ref/);
-  assert.throws(() => resolve(doc, { $ref: "#/components/schemas/Missing" }), /unresolved/);
+  assert.deepEqual(resolve(doc, { $ref: "#/components/schemas/Missing" }), {}); // a missing schema reads as open
+  assert.throws(() => resolve(doc, { $ref: "#/components/parameters/Missing" }), /unresolved/);
 });
 
 test("toolName: no doubled tag, duplicates get a suffix, odd ids still snake", () => {
   assert.equal(toolName("get", "/x", { operationId: "pet_list", tags: ["pet"] }), "pet_list");
   assert.equal(toolName("get", "/x", { operationId: "listHTTPRoutes" }), "list_http_routes");
+  // No operationId: method and path, without the path segment that repeats the tag.
+  assert.equal(toolName("get", "/commands/bootConfig", { tags: ["Commands"] }), "commands_get_boot_config");
+  assert.equal(toolName("post", "/ocpp/2.0.1/evdriver/requestStopTransaction", { tags: ["Evdriver"] }), "evdriver_post_ocpp_2_0_1_request_stop_transaction");
+  assert.equal(toolName("get", "/health", {}), "get_health");
   const ops = operations({ openapi: "3.1.0", paths: { "/a": { get: { operationId: "x" } }, "/b": { get: { operationId: "x" } } } });
   assert.deepEqual(ops.map((o) => o.name), ["x", "x_2"]);
 });
@@ -173,4 +178,15 @@ test("Swagger 2.0: body, formData, csv arrays, definitions and security map onto
   assert.deepEqual([add.body?.type, add.body?.required, (add.body?.schema as any).required], ["application/json", true, ["name"]]);
   assert.equal(upload.body?.type, "multipart/form-data");
   assert.deepEqual(Object.keys((upload.body?.schema as any).properties), ["file", "note"]);
+});
+
+test("a schema $ref to nothing reads as an open schema; any other dangling $ref refuses to load", () => {
+  const doc = {
+    openapi: "3.0.3",
+    paths: { "/x": { get: { parameters: [{ name: "q", in: "query", schema: { $ref: "#/components/schemas/Gone" } }], responses: { "200": { content: { "application/json": { schema: { $ref: "#/components/schemas/AlsoGone" } } } } } } } },
+  };
+  const [op] = operations(doc);
+  assert.deepEqual([op.params[0].schema, op.responses["200"]], [{}, {}]);
+  assert.deepEqual(danglingRefs(doc), ["#/components/schemas/AlsoGone", "#/components/schemas/Gone"]);
+  assert.throws(() => operations({ openapi: "3.0.3", paths: { "/x": { get: { parameters: [{ $ref: "#/components/parameters/Gone" }] } } } }), /unresolved \$ref/);
 });

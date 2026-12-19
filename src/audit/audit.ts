@@ -108,13 +108,14 @@ export class Audit {
     this.fd = openSync(this.file, "a", 0o600); // owner-only: with --record-bodies it holds upstream data
   }
 
-  record(a: Attempt): void {
+  /** session: the MCP session under serve --http, so one file holds every session and its chain stays whole. */
+  record(a: Attempt, session: string = this.session): void {
     // Redaction runs before hashing too, so a hash can't be brute-forced back to a redacted value.
     const req = redact(a.args, this.paths);
     const res = a.response === undefined ? undefined : (redact({ body: parseBody(a.response) }, this.paths) as { body: unknown });
     const line = {
       ts: a.ts,
-      session: this.session,
+      session,
       tool: a.tool,
       method: a.method,
       path: a.path,

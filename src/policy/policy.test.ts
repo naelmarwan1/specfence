@@ -139,6 +139,6 @@ test("modes: deny > unlock > allow > mode default, and unmatched routes stay den
 });
 
 test("limits parse, and their absence is warned about", () => {
-  assert.deepEqual(policy("limits:\n  requests_per_minute: 60").limits, { requests_per_minute: 60, max_calls_per_session: undefined });
+  assert.deepEqual(policy("limits:\n  requests_per_minute: 60\n  max_sessions: 3").limits, { requests_per_minute: 60, max_calls_per_session: undefined, max_sessions: 3 });
   assert.ok(policy().warnings.some((w) => /limits are not configured/.test(w)));
 });

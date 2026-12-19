@@ -3,7 +3,7 @@
  * specfence: policy-scoped MCP servers from OpenAPI specs.
  *
  *   specfence check [--policy specfence.yaml]   validate the policy against the spec, print the effective tool list
- *   specfence serve [--policy specfence.yaml] [--record-bodies]   run the fenced MCP server on stdio
+ *   specfence serve [--policy specfence.yaml] [--record-bodies] [--http [--host 127.0.0.1] [--port 8787]]   run the fenced MCP server
  *   specfence replay <audit.jsonl> [--policy specfence.yaml] [--assert-status] [--assert-schema] [--assert-body] [--session <id>]
  *   specfence verify <audit.jsonl>   check an audit log's hash chain
  *   specfence init --spec <path|url> [--policy specfence.yaml] [--base-url <url>] [--force]   scaffold a policy
@@ -18,15 +18,16 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { Audit, verifyChain } from "./audit/audit.js";
 import { loadPolicy, parsePolicy, pinHost, PolicyError, READS, resolveAuth, type Policy, type Route } from "./policy/policy.js";
 import { ReplayError, readSession, replay } from "./replay/replay.js";
+import { DEFAULT_MAX_SESSIONS, isLoopback, MIN_TOKEN_LENGTH, serveHttp } from "./server/http.js";
 import { createServer, plan, VERSION, type Fence } from "./server/server.js";
-import { INVISIBLE, loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
+import { danglingRefs, INVISIBLE, loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
 
 const USAGE = `specfence ${VERSION}: policy-scoped MCP servers from OpenAPI specs
 
 Usage:
   specfence init --spec <path|url>            scaffold specfence.yaml from a spec: read_only, every write closed
   specfence check [--policy specfence.yaml]   validate the policy against the spec and print the effective tool list
-  specfence serve [--policy specfence.yaml]   run the fenced MCP server on stdio
+  specfence serve [--policy specfence.yaml]   run the fenced MCP server on stdio, or on Streamable HTTP with --http
   specfence replay <audit.jsonl> [--policy specfence.yaml]
                                               re-issue a recorded session's allowed calls through the fence, in order
   specfence verify <audit.jsonl>              check an audit log's hash chain; prints the last line's hash to pin elsewhere
@@ -37,14 +38,17 @@ Options:
   --base-url <url>      init: the upstream to fence, when the spec's servers don't name it
   --force               init: overwrite an existing policy file
   --record-bodies       serve: write redacted arguments and responses to the audit log, not only their hashes
+  --http                serve: Streamable HTTP at /mcp instead of stdio; clients send Authorization: Bearer $SPECFENCE_TOKEN
+  --host <address>      serve --http: interface to bind (default 127.0.0.1)
+  --port <n>            serve --http: port (default 8787)
   --assert-status       replay: each call must return the status it returned when recorded
   --assert-schema       replay: each response must match the spec's JSON schema for its status
   --assert-body         replay: each response body must hash the same as the recorded one, after redaction
   --session <id>        replay: only the session whose id starts with this
-
-Exit codes: 0 success, 1 a replayed call failed or the policy, spec or audit log is unusable, 2 usage error.
   -h, --help            show this help
-  -v, --version         print the version`;
+  -v, --version         print the version
+
+Exit codes: 0 success, 1 a replayed call failed or the policy, spec or audit log is unusable, 2 usage error.`;
 
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -58,6 +62,9 @@ async function main(argv: string[]): Promise<number> {
       spec: { type: "string" },
       "base-url": { type: "string" },
       force: { type: "boolean" },
+      http: { type: "boolean" },
+      host: { type: "string" },
+      port: { type: "string" },
     },
   });
   const [command, ...rest] = positionals;
@@ -71,7 +78,8 @@ async function main(argv: string[]): Promise<number> {
     if (!values.spec) throw new UsageError("init needs --spec <path|url>");
     return init(values.spec, values.policy, values["base-url"], values.force === true);
   }
-  if (command !== "serve" && values["record-bodies"]) throw new UsageError("--record-bodies applies to serve only");
+  if (command !== "serve" && (values["record-bodies"] || values.http)) throw new UsageError("--record-bodies and --http apply to serve only");
+  if (!values.http && (values.host || values.port)) throw new UsageError("--host and --port apply to serve --http only");
   if (command !== "replay" && (values["assert-status"] || values["assert-schema"] || values["assert-body"] || values.session))
     throw new UsageError("--assert-status, --assert-schema, --assert-body and --session apply to replay only");
   if (command === "replay" || command === "verify") {
@@ -86,20 +94,25 @@ async function main(argv: string[]): Promise<number> {
   }
   if (rest.length) throw new UsageError(`unexpected argument: ${rest[0]}`);
   if (command === "check") return check(values.policy);
-  if (command === "serve") return serve(values.policy, values["record-bodies"] === true);
+  if (command === "serve") {
+    if (!values.http) return serve(values.policy, values["record-bodies"] === true);
+    const port = Number(values.port ?? 8787);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`--port must be 0 to 65535, got ${values.port}`);
+    return serveOverHttp(values.policy, values["record-bodies"] === true, values.host ?? "127.0.0.1", port);
+  }
   throw new UsageError(`unknown command "${command}"; run specfence --help`);
 }
 
-async function load(file: string): Promise<{ policy: Policy; pinned: string; ops: Operation[]; openapi: string; invisible: number }> {
+async function load(file: string): Promise<{ policy: Policy; pinned: string; ops: Operation[]; openapi: string; invisible: number; dangling: string[] }> {
   const policy = loadPolicy(file);
   const pinned = pinHost(policy);
   const doc = await loadSpec(policy.spec);
   const invisible = (JSON.stringify(doc).match(INVISIBLE) ?? []).length;
-  return { policy, pinned, ops: operations(doc), openapi: String(doc.openapi), invisible };
+  return { policy, pinned, ops: operations(doc), openapi: String(doc.openapi), invisible, dangling: danglingRefs(doc) };
 }
 
 async function check(file: string): Promise<number> {
-  const { policy, pinned, ops, invisible } = await load(file);
+  const { policy, pinned, ops, invisible, dangling } = await load(file);
   const plans = plan(policy, ops);
   const exposed = plans.filter((p) => p.decision.allow);
   const denied = plans.filter((p) => !p.decision.allow);
@@ -107,6 +120,7 @@ async function check(file: string): Promise<number> {
     rs.filter((r) => !ops.some((o) => (r.method === "**" || r.method === o.method) && r.re.test(o.path))).map((r) => `${field} "${r.raw}" matches no operation in the spec`);
   const warnings = [...policy.warnings, ...unused(policy.tools.allow, "tools.allow"), ...unused(policy.tools.deny, "tools.deny"), ...unused(policy.tools.unlock, "tools.unlock")];
   if (policy.auth) warnings.push(...authNote(policy));
+  if (dangling.length) warnings.push(`the spec references ${dangling.length} schema(s) it doesn't define, read as open schemas: ${dangling.slice(0, 4).map((r) => r.slice("#/components/schemas/".length)).join(", ")}${dangling.length > 4 ? ", ..." : ""}`);
   if (invisible) warnings.push(`the spec contains ${invisible} invisible character(s) (zero-width, bidi or tag); they are stripped from what the model sees, but check who wrote this spec`);
 
   const w = Math.max(4, ...plans.map((p) => p.op.name.length));
@@ -115,7 +129,7 @@ async function check(file: string): Promise<number> {
   out(`upstream  ${policy.upstream.base_url}  pinned by "${pinned}"`);
   out(`spec      ${policy.spec}  ${ops.length} operations`);
   const l = policy.limits;
-  out(`limits    ${l ? [l.requests_per_minute && `${l.requests_per_minute}/min`, l.max_calls_per_session && `${l.max_calls_per_session} calls per session`].filter(Boolean).join(", ") || "none" : "none"}`);
+  out(`limits    ${l ? [l.requests_per_minute && `${l.requests_per_minute}/min`, l.max_calls_per_session && `${l.max_calls_per_session} calls per session`, l.max_sessions && `${l.max_sessions} sessions (--http)`].filter(Boolean).join(", ") || "none" : "none"}`);
   out(`audit     ${policy.audit ? `${policy.audit.path}  redacting ${policy.audit.redact.length} path(s)` : "none"}`);
   out(`\nexposed (${exposed.length})`);
   out(exposed.length ? exposed.map(row).join("\n") : "  none");
@@ -159,6 +173,23 @@ async function serve(file: string, recordBodies: boolean): Promise<number> {
   log(`specfence ${VERSION}: serving ${exposed.length} of ${ops.length} operations (${writes} write${writes === 1 ? "" : "s"}, mode ${policy.mode}) for ${new URL(policy.upstream.base_url).host} (pinned by "${pinned}")`);
   await server.connect(new StdioServerTransport());
   return -1; // keep running until the client closes stdin
+}
+
+async function serveOverHttp(file: string, recordBodies: boolean, host: string, port: number): Promise<number> {
+  const token = process.env.SPECFENCE_TOKEN ?? "";
+  if (token.length < MIN_TOKEN_LENGTH)
+    throw new UsageError(`serve --http needs SPECFENCE_TOKEN, at least ${MIN_TOKEN_LENGTH} characters (openssl rand -hex 32): every client must send it`);
+  const { fence: f, pinned } = await fence(file, recordBodies);
+  const { policy, operations: ops } = f;
+  if (!isLoopback(host)) log(`warning: binding ${host} exposes the fence beyond this machine over plain HTTP; the token is the only lock, so put TLS in front`);
+  const http = await serveHttp(f, { host, port, token });
+  const exposed = plan(policy, ops).filter((p) => p.decision.allow);
+  const writes = exposed.filter((p) => !READS.includes(p.op.method)).length;
+  const sessions = policy.limits?.max_sessions ?? DEFAULT_MAX_SESSIONS;
+  log(`specfence ${VERSION}: serving ${exposed.length} of ${ops.length} operations (${writes} write${writes === 1 ? "" : "s"}, mode ${policy.mode}) for ${new URL(policy.upstream.base_url).host} (pinned by "${pinned}")`);
+  log(`listening on ${http.url}, at most ${sessions} session${sessions === 1 ? "" : "s"}; stop with Ctrl-C`);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void http.close().then(() => process.exit(0)));
+  return -1; // keep running until a signal
 }
 
 async function replayCommand(file: string, logFile: string, opts: { assertStatus: boolean; assertSchema: boolean; assertBody: boolean; session?: string }): Promise<number> {
