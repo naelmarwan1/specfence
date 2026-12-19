@@ -41,9 +41,9 @@ Honesty about limits is part of the safety model:
 
 Fail closed, everywhere: unparseable policy → no start; host mismatch → no start; route matching no rule → denied and audited. The safe state is "the agent can do nothing," never "the agent can do everything."
 
-## What v0.3 enforces
+## What v0.4 enforces
 
-v0.3 ships M1 to M6. Everything listed here is covered by the tests in `src/*/*.test.ts`.
+v0.4 ships M1 to M6, plus replay. Everything listed here is covered by the tests in `src/*/*.test.ts`.
 
 - **M1.** `decide()` applies `deny` > `unlock` > `allow` > mode default, and denies any route that matches no rule, in every mode, `full` included. In `read_only`, writes are denied even when unlocked. In `safe_writes`, `allow` opens reads only; a write needs `unlock`. In `full`, `allow` opens writes too, and `check` and `serve` warn about it. Each `unlock` entry must name a write method and must not use `**`, so writes open one route at a time (ADR 0003). `decide()` runs twice: when the tool list is built, and again on every call, so a hidden tool called by name is still denied. Unknown policy keys refuse to start, so a typo can't silently drop a rule.
 - **M2.** `upstream.allowed_hosts` is checked at startup. `*` stands for exactly one DNS label, so `*.staging.example.com` never matches `staging.example.com.evil.io`. The port is ignored.
@@ -53,3 +53,4 @@ v0.3 ships M1 to M6. Everything listed here is covered by the tests in `src/*/*.
 - **M5.** One line per attempted call: allowed, denied by policy or budget, unknown tool or invalid arguments. Redaction runs before hashing, so a hash can't be brute-forced back to a redacted value. The file is opened append-only and created owner-only (`0600`). If the log can't be opened, `serve` refuses to start; if a write fails, that call's result is withheld and every later call is denied until restart. A policy without an `audit` section still starts, with a warning.
 - **M6.** GET and HEAD tools carry `readOnlyHint: true`, `destructiveHint: false`. Every write carries `readOnlyHint: false` and `destructiveHint: true`, because the spec can't prove a write is harmless; `idempotentHint` is true for PUT and DELETE only.
 - **Request bodies.** A JSON request body is the tool's `body` argument and is sent as `application/json`. Form and multipart bodies are not sent yet.
+- **Replay goes through the fence.** `specfence replay` re-issues recorded calls through the same code path as `serve`: the current policy decides each call again, the host pin and the credential come from the current policy, budgets apply (a rate-limited replay waits for `retry_after_s`), and the replay's own calls are audited. A recorded session can't reopen a route the policy has since closed. Calls whose arguments were redacted when recorded are skipped, never sent with `[REDACTED]` in them.

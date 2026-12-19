@@ -4,7 +4,7 @@ import { REDACTED, type Attempt, type Audit } from "../audit/audit.js";
 import { decide, READS, type Decision, type Limits, type Policy } from "../policy/policy.js";
 import { inputSchema, type Operation } from "../spec/spec.js";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 const MAX_BODY = 100_000; // characters of upstream response handed to the model
 const TIMEOUT_MS = 30_000;
 
@@ -95,20 +95,28 @@ export function createServer(fence: Fence): Server {
 
 /** Runs one tool call and records the attempt, allowed or denied, before the agent sees any result. */
 export async function callTool(fence: Fence, plans: Plan[], name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+  return (await call(fence, plans, name, args)).result;
+}
+
+/** callTool, plus the attempt as the audit log saw it: replay reads the status and the response from it. */
+export async function call(fence: Fence, plans: Plan[], name: string, args: Record<string, unknown>): Promise<{ result: CallToolResult; attempt: Attempt }> {
   const audit = fence.audit;
-  const unavailable = () =>
-    error({ error: "audit_unavailable", tool: name, reason: `the audit log stopped accepting writes (${audit?.failed}); every call is denied until specfence restarts` });
-  if (audit?.failed) return unavailable();
   const a: Attempt = { ts: new Date().toISOString(), tool: name, method: null, path: null, decision: "deny", rule: "unknown tool", status: null, latency_ms: null, args };
+  const unavailable = () => {
+    a.error = "audit_unavailable";
+    const reason = `the audit log stopped accepting writes (${audit?.failed}); every call is denied until specfence restarts`;
+    return { result: error({ error: "audit_unavailable", tool: name, reason }), attempt: a };
+  };
+  if (audit?.failed) return unavailable();
   const result = await run(fence, plans, a);
-  if (!audit) return result;
+  if (!audit) return { result, attempt: a };
   try {
     audit.record(a);
   } catch (e) {
     audit.failed = (e as Error).message;
     return unavailable(); // fail closed: the agent gets nothing the log didn't record
   }
-  return result;
+  return { result, attempt: a };
 }
 
 async function run(fence: Fence, plans: Plan[], a: Attempt): Promise<CallToolResult> {

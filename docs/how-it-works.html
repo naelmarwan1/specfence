@@ -179,8 +179,8 @@ td b{display:block}
 </div></section>
 
 <section class="band hero" id="status"><div class="wrap">
-<h2>Where it stands: v0.3</h2>
-<p>v0.3 runs: <code>check</code> and <code>serve</code> over stdio in all three modes, with unlocked writes, host pinning, credential injection, budgets and the audit log. Every gate in the simulator works as shown. Replay (v0.4) is still design.</p>
+<h2>Where it stands: v0.4</h2>
+<p>v0.4 runs: <code>check</code>, <code>serve</code> and <code>replay</code>, over stdio in all three modes, with unlocked writes, host pinning, credential injection, budgets, the audit log and replay with status and schema assertions. Every gate in the simulator works as shown. Streamable HTTP (v0.5) is still design.</p>
 <ol class="steps" id="road"></ol>
 </div></section>
 
@@ -294,7 +294,7 @@ const G=[
   ["Upstream API","","Your staging system. specfence narrows which operations are callable, but the upstream token's own permissions remain the final boundary.",""]]],
  ["What comes out",[
   ["Audit JSONL","M5","Append-only, one line per attempted call, with denials included alongside the rule that fired. By default it records hashes of bodies, not the bodies themselves; --record-bodies opts in so a session can be replayed. One file per session, from the path template in the policy.","{ \"ts\", \"session\", \"tool\", \"method\", \"path\", \"decision\",\n  \"rule\", \"status\", \"latency_ms\", \"req_hash\", \"res_hash\" }"],
-  ["Replay in CI","v0.4","specfence replay re-issues a recorded session's allowed calls, in order, against a target environment. It asserts the status and, optionally, the response schema, and exits with codes CI understands. Every agent exploration session becomes a candidate regression test.","specfence replay audit/session-<ts>.jsonl --assert-status --assert-schema"]]]];
+  ["Replay in CI","v0.4","specfence replay re-issues a recorded session's allowed calls, in order, through the same fence against a target environment. It can assert the recorded status and the spec's response schema, and exits 1 on any failure, so CI can gate on it. Every agent exploration session becomes a candidate regression test.","specfence replay audit/session-<ts>.jsonl --assert-status --assert-schema"]]]];
 const LADDER='<ol class="ladder"><li><b>deny</b><span>Never exposed, in any mode</span></li><li><b>unlock</b><span>One write route, opened by hand</span></li><li><b>allow</b><span>Exposed, subject to the mode</span></li><li><b>mode default</b><span>read_only: GET and HEAD. safe_writes: unlocked writes. full: deny still applies</span></li></ol><p class="note">Precedence runs left to right: the first match wins. A route that matches no rule is denied in every mode, full included.</p>';
 $("groups").innerHTML=G.map(([g,rows])=>'<p class="grp">'+esc(g)+"</p>"+rows.map(([n,t,txt,x])=>'<div class="row"><div><h3>'+esc(n)+"</h3>"+(t?'<span class="tag'+(t.startsWith("v")?" later":"")+'">'+esc(t)+"</span>":"")+"</div><div><p>"+esc(txt)+"</p>"+(x==="LADDER"?LADDER:x?"<pre>"+esc(x)+"</pre>":"")+"</div></div>").join("")).join("");
 
@@ -305,7 +305,7 @@ const OOS=[
  ["Network egress in general","specfence governs calls that go through it. It can't stop an agent with a shell from running curl; pair it with sandbox-level egress rules."]];
 $("oos").innerHTML=OOS.map(([n,t])=>'<div class="row"><h3>'+esc(n)+"</h3><p>"+esc(t)+"</p></div>").join("");
 
-const RD=[["v0.1–v0.3","Shipped: serve and check, stdio, all three modes, unlock, host pinning, credentials, budgets, audit JSONL, redaction"],["v0.4","replay --assert-status --assert-schema"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
+const RD=[["v0.1–v0.4","Shipped: serve, check and replay, stdio, all three modes, unlock, host pinning, credentials, budgets, audit JSONL, redaction"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
 $("road").innerHTML=RD.map(([v,t],i)=>'<li class="'+(i?"":"now")+'"><b>'+esc(v)+"</b><span>"+esc(t)+"</span></li>").join("");
 
 const start=d=>{if(d&&d.req)S={...S,...d};run()};

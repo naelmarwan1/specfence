@@ -20,6 +20,7 @@ export interface Operation {
   description?: string;
   params: Param[];
   body?: { required: boolean; schema: Record<string, unknown>; description?: string }; // a JSON request body, passed as the "body" argument
+  responses: Record<string, Record<string, unknown>>; // JSON response schemas by status key ("200", "2XX", "DEFAULT"), for replay --assert-schema
 }
 
 type Doc = Record<string, any>;
@@ -27,6 +28,7 @@ type Doc = Record<string, any>;
 const METHODS = ["get", "head", "options", "trace", "post", "put", "patch", "delete"];
 // OpenAPI says header parameters with these names are ignored; specfence also never lets the agent set them.
 const RESERVED_HEADERS = ["accept", "content-type", "authorization"];
+const JSON_TYPE = /^application\/(.+\+)?json\b/i;
 
 /** Load an OpenAPI 3.x document from a path or an http(s) URL. JSON or YAML. */
 export async function loadSpec(source: string): Promise<Doc> {
@@ -82,6 +84,7 @@ export function operations(doc: Doc): Operation[] {
         description: typeof op.description === "string" ? op.description : undefined,
         params: [...params.values()],
         body,
+        responses: toResponses(op.responses),
       });
     }
   }
@@ -127,7 +130,7 @@ function toBody(doc: Doc, raw: unknown): Operation["body"] {
   if (!raw) return undefined;
   const rb = resolve(doc, raw) as Doc;
   // shortcut: only JSON bodies are sent; form and multipart bodies are left out until a spec needs them.
-  const type = Object.keys(rb.content ?? {}).find((t) => /^application\/(.+\+)?json\b/i.test(t));
+  const type = Object.keys(rb.content ?? {}).find((t) => JSON_TYPE.test(t));
   if (!type) return undefined;
   const schema = rb.content[type].schema;
   return {
@@ -135,6 +138,17 @@ function toBody(doc: Doc, raw: unknown): Operation["body"] {
     schema: schema && typeof schema === "object" ? (schema as Record<string, unknown>) : {},
     description: typeof rb.description === "string" ? rb.description : undefined,
   };
+}
+
+/** The JSON schema of each declared response. The path item was already resolved, so there are no $refs left. */
+function toResponses(raw: unknown): Operation["responses"] {
+  const out: Operation["responses"] = {};
+  for (const [code, r] of Object.entries((raw ?? {}) as Doc)) {
+    const type = Object.keys(r?.content ?? {}).find((t) => JSON_TYPE.test(t));
+    const schema = type && r.content[type].schema;
+    if (schema && typeof schema === "object") out[code.toUpperCase()] = schema;
+  }
+  return out;
 }
 
 /** Inline internal $refs. A reference cycle becomes an open schema ({}), so recursive types never loop. */
