@@ -19,6 +19,7 @@ export interface Operation {
   summary?: string;
   description?: string;
   params: Param[];
+  body?: { required: boolean; schema: Record<string, unknown>; description?: string }; // a JSON request body, passed as the "body" argument
 }
 
 type Doc = Record<string, any>;
@@ -69,13 +70,18 @@ export function operations(doc: Doc): Operation[] {
         const param = toParam(doc, p);
         if (param) params.set(`${param.in}:${param.name}`, param); // operation-level overrides path-level
       }
+      const name = unique(toolName(method, path, op), used);
+      const body = toBody(doc, op.requestBody);
+      if (body && [...params.values()].some((p) => p.name === "body"))
+        throw new SpecError(`${method.toUpperCase()} ${path} has a parameter named "body", which collides with its request body argument`);
       out.push({
-        name: unique(toolName(method, path, op), used),
+        name,
         method: method.toUpperCase(),
         path,
         summary: typeof op.summary === "string" ? op.summary : undefined,
         description: typeof op.description === "string" ? op.description : undefined,
         params: [...params.values()],
+        body,
       });
     }
   }
@@ -89,7 +95,9 @@ export function inputSchema(op: Operation): Record<string, unknown> {
     // shortcut: a path and a query parameter with the same name collide here; namespace by location if a real spec needs it.
     properties[p.name] = p.description ? { ...p.schema, description: p.description } : p.schema;
   }
+  if (op.body) properties.body = op.body.description ? { ...op.body.schema, description: op.body.description } : op.body.schema;
   const required = op.params.filter((p) => p.required).map((p) => p.name);
+  if (op.body?.required) required.push("body");
   return { type: "object", properties, ...(required.length ? { required } : {}) };
 }
 
@@ -112,6 +120,20 @@ function toParam(doc: Doc, raw: unknown): Param | undefined {
     required: p.in === "path" || p.required === true,
     schema: p.schema && typeof p.schema === "object" ? (resolve(doc, p.schema) as Record<string, unknown>) : { type: "string" },
     description: typeof p.description === "string" ? p.description : undefined,
+  };
+}
+
+function toBody(doc: Doc, raw: unknown): Operation["body"] {
+  if (!raw) return undefined;
+  const rb = resolve(doc, raw) as Doc;
+  // shortcut: only JSON bodies are sent; form and multipart bodies are left out until a spec needs them.
+  const type = Object.keys(rb.content ?? {}).find((t) => /^application\/(.+\+)?json\b/i.test(t));
+  if (!type) return undefined;
+  const schema = rb.content[type].schema;
+  return {
+    required: rb.required === true,
+    schema: schema && typeof schema === "object" ? (schema as Record<string, unknown>) : {},
+    description: typeof rb.description === "string" ? rb.description : undefined,
   };
 }
 

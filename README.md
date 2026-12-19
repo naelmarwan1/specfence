@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.2.** `check` and `serve` work over stdio in `read_only` mode, with host pinning, credential injection and a redacted JSONL audit log. Writes and budgets (v0.3) and replay (v0.4) are designed, not built yet. Not on npm yet: run it from source.
+> **Status: v0.3.** `check` and `serve` work over stdio in all three modes, with unlocked writes, host pinning, credential injection, budgets and a redacted JSONL audit log. Replay (v0.4) and streamable HTTP (v0.5) are designed, not built yet. Not on npm yet: run it from source.
 
 ---
 
@@ -92,7 +92,7 @@ audit:
     - "$.body.password"
 ```
 
-Rules are checked left to right, and the first match decides:
+Rules are checked left to right, and the first match decides. A route that matches no rule is denied in every mode, `full` included. Each `unlock` entry names one write method and avoids `**`, so writes open one route at a time:
 
 ![Rule precedence: deny, then unlock, then allow, then the mode default. A route that matches no rule is denied and audited.](docs/diagrams/rule-precedence.svg)
 
@@ -110,7 +110,7 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 |---|---|
 | v0.1 | `serve` + `check`, stdio transport, `read_only` mode, Petstore example. **Shipped**, with environment pinning and credential injection pulled forward |
 | v0.2 | Audit JSONL, redaction. **Shipped** |
-| v0.3 | `safe_writes` + `unlock`, rate limits, session budgets |
+| v0.3 | `safe_writes` + `unlock`, rate limits, session budgets. **Shipped** |
 | v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests |
 | v0.5 | Streamable HTTP transport, CitrineOS flagship example, eval suite |
 | v0.6 | Fence mode for *existing* MCP servers (policy proxy in front of any server) |

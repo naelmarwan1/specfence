@@ -1,6 +1,6 @@
 {
   "name": "specfence",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Policy-scoped MCP servers from OpenAPI specs. Deny-by-default, audited, built for agents in CI.",
   "license": "Apache-2.0",
   "type": "module",

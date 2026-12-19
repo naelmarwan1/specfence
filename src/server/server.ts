@@ -1,10 +1,10 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { REDACTED, type Attempt, type Audit } from "../audit/audit.js";
-import { decide, type Decision, type Policy } from "../policy/policy.js";
+import { decide, READS, type Decision, type Limits, type Policy } from "../policy/policy.js";
 import { inputSchema, type Operation } from "../spec/spec.js";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 const MAX_BODY = 100_000; // characters of upstream response handed to the model
 const TIMEOUT_MS = 30_000;
 
@@ -13,6 +13,7 @@ export interface Fence {
   operations: Operation[];
   auth?: { header: string; value: string };
   audit?: Audit;
+  budget?: Budget; // created from policy.limits on the first call when absent
 }
 
 export interface Plan {
@@ -31,9 +32,48 @@ export function toTool(op: Operation): Tool {
     name: op.name,
     description: `${op.method} ${op.path}${text ? `\n\n${text}` : ""}`,
     inputSchema: inputSchema(op) as Tool["inputSchema"],
-    // read_only mode exposes reads only, so every tool is honestly read-only and idempotent.
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: annotations(op.method),
   };
+}
+
+/** M6: hints from the HTTP method. A write is assumed destructive, because the spec can't prove otherwise. */
+export function annotations(method: string): NonNullable<Tool["annotations"]> {
+  const read = READS.includes(method);
+  return { readOnlyHint: read, destructiveHint: !read, idempotentHint: read || method === "PUT" || method === "DELETE", openWorldHint: true };
+}
+
+/** M4: a token bucket for requests_per_minute and a hard cap for max_calls_per_session. Only calls about to reach the upstream count. */
+export class Budget {
+  private calls = 0;
+  private tokens: number;
+  private last: number;
+
+  constructor(
+    private readonly limits: Limits = {},
+    private readonly now = () => performance.now(),
+  ) {
+    this.tokens = limits.requests_per_minute ?? 0;
+    this.last = now();
+  }
+
+  /** undefined when the call may go ahead; otherwise the denial the agent gets. */
+  take(): { error: string; rule: string; reason: string; fix: string; retry_after_s?: number } | undefined {
+    const { requests_per_minute: rpm, max_calls_per_session: cap } = this.limits;
+    if (cap !== undefined && this.calls >= cap)
+      return { error: "budget_exhausted", rule: "limits: max_calls_per_session", reason: `this session has used all ${cap} calls: stop and report`, fix: "raise limits.max_calls_per_session or start a new session" };
+    if (rpm !== undefined) {
+      const t = this.now();
+      this.tokens = Math.min(rpm, this.tokens + ((t - this.last) / 60_000) * rpm);
+      this.last = t;
+      if (this.tokens < 1) {
+        const retry_after_s = Math.ceil(((1 - this.tokens) * 60) / rpm);
+        return { error: "rate_limited", rule: "limits: requests_per_minute", reason: `more than ${rpm} calls a minute`, fix: `wait ${retry_after_s}s, or raise limits.requests_per_minute`, retry_after_s };
+      }
+      this.tokens -= 1;
+    }
+    this.calls++;
+    return undefined;
+  }
 }
 
 export function createServer(fence: Fence): Server {
@@ -43,8 +83,9 @@ export function createServer(fence: Fence): Server {
     { name: "specfence", version: VERSION },
     {
       capabilities: { tools: {} },
-      instructions:
-        "Tools are fenced by a policy file: this server is read-only. A denied call names the rule that blocked it; do not retry it, report it.",
+      instructions: `Tools are fenced by a policy file (mode ${fence.policy.mode}). ${
+        fence.policy.mode === "read_only" ? "This server is read-only." : "Tools marked destructive change real data; each one was opened deliberately in the policy."
+      } A denied call names the rule that blocked it: do not retry it, report it. On budget_exhausted, stop. On rate_limited, wait retry_after_s before the next call.`,
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
@@ -93,8 +134,18 @@ async function run(fence: Fence, plans: Plan[], a: Attempt): Promise<CallToolRes
   } catch (e) {
     return fail({ error: "invalid_arguments", tool: name, reason: (e as Error).message });
   }
+  if (p.op.body?.required && args.body === undefined) return fail({ error: "invalid_arguments", tool: name, reason: 'missing required request body "body"' });
+
+  const over = (fence.budget ??= new Budget(fence.policy.limits)).take();
+  if (over) {
+    a.decision = "deny";
+    a.rule = over.rule;
+    return fail({ ...over, tool: name });
+  }
 
   const headers: Record<string, string> = { accept: "application/json" };
+  const send = p.op.body && args.body !== undefined;
+  if (send) headers["content-type"] = "application/json";
   for (const param of p.op.params) {
     const v = args[param.name];
     if (param.in === "header" && v !== undefined && v !== null) headers[param.name.toLowerCase()] = String(v);
@@ -106,7 +157,7 @@ async function run(fence: Fence, plans: Plan[], a: Attempt): Promise<CallToolRes
   const t0 = performance.now();
   try {
     // Redirects are not followed: following one could carry the credential to another host.
-    res = await fetch(url, { method: p.op.method, headers, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    res = await fetch(url, { method: p.op.method, headers, body: send ? JSON.stringify(args.body) : undefined, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
     text = scrub(await res.text(), fence.auth);
   } catch (e) {
     a.latency_ms = Math.round(performance.now() - t0);

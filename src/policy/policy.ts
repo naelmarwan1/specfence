@@ -21,11 +21,19 @@ export interface Auth {
 export interface Policy {
   spec: string;
   upstream: { base_url: string; allowed_hosts: string[] };
-  mode: "read_only";
+  mode: Mode;
   tools: { allow: Route[]; unlock: Route[]; deny: Route[] };
   auth?: Auth;
+  limits?: Limits;
   audit?: { path: string; redact: Step[][] }; // path: absolute, {ts} still unexpanded
   warnings: string[];
+}
+
+export type Mode = "read_only" | "safe_writes" | "full";
+
+export interface Limits {
+  requests_per_minute?: number;
+  max_calls_per_session?: number;
 }
 
 export interface Decision {
@@ -38,6 +46,7 @@ export interface Decision {
 type Env = Record<string, string | undefined>;
 
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"];
+export const READS = ["GET", "HEAD"];
 const TOP_KEYS = ["version", "spec", "upstream", "mode", "tools", "auth", "limits", "audit"];
 
 export function loadPolicy(file: string, env: Env = process.env): Policy {
@@ -81,16 +90,22 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
     throw new PolicyError("upstream.allowed_hosts must list at least one host pattern");
   const allowed_hosts = up.allowed_hosts.map((h, i) => str(h, `upstream.allowed_hosts[${i}]`).toLowerCase());
 
-  const mode = doc.mode ?? "read_only";
-  if (mode === "safe_writes" || mode === "full")
-    throw new PolicyError(`mode ${mode} lands in v0.3; this version serves read_only only`);
-  if (mode !== "read_only") throw new PolicyError(`mode must be read_only, safe_writes or full, got ${JSON.stringify(mode)}`);
+  const mode = (doc.mode ?? "read_only") as Mode;
+  if (mode !== "read_only" && mode !== "safe_writes" && mode !== "full")
+    throw new PolicyError(`mode must be read_only, safe_writes or full, got ${JSON.stringify(mode)}`);
 
   const t = doc.tools === undefined ? {} : mapping(doc.tools, "tools");
   onlyKeys(t, ["allow", "unlock", "deny"], "tools");
   const tools = { allow: routes(t.allow, "tools.allow"), unlock: routes(t.unlock, "tools.unlock"), deny: routes(t.deny, "tools.deny") };
   if (tools.allow.length === 0) warnings.push("tools.allow is empty: the server exposes no tools");
-  if (tools.unlock.length > 0) warnings.push("tools.unlock has no effect in read_only mode");
+  // ADR 0003: writes open one route at a time, so an unlock rule must name its method and can't span segments with **.
+  tools.unlock.forEach((r, i) => {
+    if (r.method === "**" || READS.includes(r.method))
+      throw new PolicyError(`tools.unlock[${i}] "${r.raw}": name the write method (POST, PUT, PATCH or DELETE); reads go under tools.allow`);
+    if (r.raw.includes("**")) throw new PolicyError(`tools.unlock[${i}] "${r.raw}": ** would unlock many routes at once; list each route`);
+  });
+  if (mode === "read_only" && tools.unlock.length > 0) warnings.push("tools.unlock has no effect in read_only mode");
+  if (mode === "full") warnings.push("mode full: tools.allow opens writes as well as reads");
 
   let auth: Auth | undefined;
   if (doc.auth !== undefined) {
@@ -102,7 +117,16 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
     auth = { type: a.type, token: str(a.token, "auth.token"), header: a.header === undefined ? undefined : str(a.header, "auth.header") };
   }
 
-  if (doc.limits !== undefined) warnings.push("limits are not enforced until v0.3");
+  let limits: Limits | undefined;
+  if (doc.limits !== undefined) {
+    const l = mapping(doc.limits, "limits");
+    onlyKeys(l, ["requests_per_minute", "max_calls_per_session"], "limits");
+    const count = (v: unknown, field: string) => {
+      if (v !== undefined && (!Number.isInteger(v) || (v as number) < 1)) throw new PolicyError(`${field} must be a whole number above 0, got ${JSON.stringify(v)}`);
+      return v as number | undefined;
+    };
+    limits = { requests_per_minute: count(l.requests_per_minute, "limits.requests_per_minute"), max_calls_per_session: count(l.max_calls_per_session, "limits.max_calls_per_session") };
+  } else warnings.push("limits are not configured: no rate limit or session cap");
 
   let audit: Policy["audit"];
   if (doc.audit !== undefined) {
@@ -121,7 +145,7 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
     audit = { path: resolve(baseDir, sub(a.path, "audit.path")), redact };
   } else warnings.push("audit is not configured: calls are not recorded");
 
-  return { spec, upstream: { base_url, allowed_hosts }, mode, tools, auth, audit, warnings };
+  return { spec, upstream: { base_url, allowed_hosts }, mode, tools, auth, limits, audit, warnings };
 }
 
 /** The whole policy decision for one operation. Pure: no I/O, no state. */
@@ -129,14 +153,21 @@ export function decide(policy: Policy, method: string, path: string): Decision {
   const m = method.toUpperCase();
   const hit = (rs: Route[]) => rs.find((r) => (r.method === "**" || r.method === m) && r.re.test(path));
 
+  const write = !READS.includes(m);
+  const route = `${m} ${path}`;
+
   const denied = hit(policy.tools.deny);
   if (denied)
     return { allow: false, rule: `deny: ${denied.raw}`, reason: "listed under tools.deny, which wins in every mode", fix: `remove "${denied.raw}" from tools.deny` };
-  if (m !== "GET" && m !== "HEAD")
-    return { allow: false, rule: "mode: read_only", reason: "read_only mode exposes GET and HEAD only", fix: "writes open with mode safe_writes and tools.unlock, from v0.3" };
+  if (write && policy.mode === "read_only")
+    return { allow: false, rule: "mode: read_only", reason: "read_only mode exposes GET and HEAD only", fix: `set mode: safe_writes and add "${route}" under tools.unlock` };
+  const unlocked = hit(policy.tools.unlock);
+  if (unlocked) return { allow: true, rule: `unlock: ${unlocked.raw}`, reason: "matches tools.unlock" };
+  if (write && policy.mode === "safe_writes")
+    return { allow: false, rule: "mode: safe_writes", reason: "safe_writes opens a write only when tools.unlock lists it", fix: `add "${route}" under tools.unlock` };
   const allowed = hit(policy.tools.allow);
   if (allowed) return { allow: true, rule: `allow: ${allowed.raw}`, reason: "matches tools.allow" };
-  return { allow: false, rule: "no rule matched", reason: "routes that match no rule are denied", fix: `add "${m} ${path}" under tools.allow` };
+  return { allow: false, rule: "no rule matched", reason: "routes that match no rule are denied, in every mode", fix: `add "${route}" under ${write ? "tools.unlock" : "tools.allow"}` };
 }
 
 /** Refuse to start unless base_url's host matches an allowed_hosts pattern. Returns the matching pattern. */

@@ -60,7 +60,11 @@ test("parse fails closed on anything unexpected", () => {
   const bad: [string, RegExp][] = [
     ["version: 2\nspec: x", /version must be 1/],
     [base("tool:\n  allow: []"), /unknown key in policy: tool/],
-    [base("mode: safe_writes"), /lands in v0\.3/],
+    [base('  unlock: ["** /pets/{id}"]'), /name the write method/],
+    [base('  unlock: ["GET /pets"]'), /reads go under tools\.allow/],
+    [base('  unlock: ["POST /pets/**"]'), /list each route/],
+    [base("limits:\n  requests_per_minute: 0"), /whole number above 0/],
+    [base("limits:\n  burst: 5"), /unknown key in limits: burst/],
     [base("mode: yolo"), /mode must be/],
     [base("auth:\n  type: oauth\n  token: x"), /auth\.type/],
     [base("auth:\n  type: bearer\n  token: x\n  header: X"), /api_key only/],
@@ -108,4 +112,32 @@ test("auth is resolved from the environment at serve time only", () => {
   assert.deepEqual(resolveAuth(p("  type: api_key\n  token: ${T}\n  header: api_key"), { T: "k" }), { header: "api_key", value: "k" });
   assert.throws(() => resolveAuth(p("  type: bearer\n  token: ${T}"), {}), /T is not set/);
   assert.equal(resolveAuth(policy()), undefined);
+});
+
+test("modes: deny > unlock > allow > mode default, and unmatched routes stay denied even in full", () => {
+  const at = (mode: string) => policy(`  unlock: ["POST /transactions/*/stop", "DELETE /chargers/*/secrets"]\nmode: ${mode}`);
+  const [ro, sw, full] = [at("read_only"), at("safe_writes"), at("full")];
+  const rule = (p: ReturnType<typeof at>, m: string, path: string) => decide(p, m, path).rule;
+
+  assert.equal(rule(ro, "POST", "/transactions/{id}/stop"), "mode: read_only");
+  assert.match(decide(ro, "POST", "/transactions/{id}/stop").fix ?? "", /mode: safe_writes/);
+  assert.equal(rule(sw, "POST", "/transactions/{id}/stop"), "unlock: POST /transactions/*/stop");
+  assert.equal(rule(full, "POST", "/transactions/{id}/stop"), "unlock: POST /transactions/*/stop");
+
+  assert.equal(rule(sw, "DELETE", "/pets/{id}"), "mode: safe_writes"); // allow alone never opens a write in safe_writes
+  assert.match(decide(sw, "DELETE", "/pets/{id}").fix ?? "", /tools\.unlock/);
+  assert.equal(rule(full, "DELETE", "/pets/{id}"), "allow: ** /pets/**");
+  assert.equal(decide(sw, "GET", "/chargers/1").allow, true);
+
+  for (const p of [ro, sw, full]) assert.equal(rule(p, "DELETE", "/chargers/{id}/secrets"), "deny: ** /chargers/*/secrets");
+  assert.equal(rule(full, "POST", "/billing"), "no rule matched");
+  assert.match(decide(full, "POST", "/billing").fix ?? "", /tools\.unlock/);
+
+  assert.ok(ro.warnings.some((w) => /no effect in read_only/.test(w)));
+  assert.ok(full.warnings.some((w) => /opens writes/.test(w)));
+});
+
+test("limits parse, and their absence is warned about", () => {
+  assert.deepEqual(policy("limits:\n  requests_per_minute: 60").limits, { requests_per_minute: 60, max_calls_per_session: undefined });
+  assert.ok(policy().warnings.some((w) => /limits are not configured/.test(w)));
 });

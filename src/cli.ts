@@ -10,7 +10,7 @@
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Audit } from "./audit/audit.js";
-import { loadPolicy, pinHost, PolicyError, resolveAuth, type Policy, type Route } from "./policy/policy.js";
+import { loadPolicy, pinHost, PolicyError, READS, resolveAuth, type Policy, type Route } from "./policy/policy.js";
 import { createServer, plan, VERSION } from "./server/server.js";
 import { loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
 
@@ -66,6 +66,8 @@ async function check(file: string): Promise<number> {
   out(`policy    ${file} (mode ${policy.mode})`);
   out(`upstream  ${policy.upstream.base_url}  pinned by "${pinned}"`);
   out(`spec      ${policy.spec}  ${ops.length} operations`);
+  const l = policy.limits;
+  out(`limits    ${l ? [l.requests_per_minute && `${l.requests_per_minute}/min`, l.max_calls_per_session && `${l.max_calls_per_session} calls per session`].filter(Boolean).join(", ") || "none" : "none"}`);
   out(`audit     ${policy.audit ? `${policy.audit.path}  redacting ${policy.audit.redact.length} path(s)` : "none"}`);
   out(`\nexposed (${exposed.length})`);
   out(exposed.length ? exposed.map(row).join("\n") : "  none");
@@ -95,10 +97,11 @@ async function serve(file: string, recordBodies: boolean): Promise<number> {
     throw new PolicyError(`refusing to start: cannot open the audit log: ${(e as Error).message}`);
   }
   const server = createServer({ policy, operations: ops, auth, audit });
-  const count = plan(policy, ops).filter((p) => p.decision.allow).length;
+  const exposed = plan(policy, ops).filter((p) => p.decision.allow);
+  const writes = exposed.filter((p) => !READS.includes(p.op.method)).length;
   for (const w of policy.warnings) log(`warning: ${w}`);
   if (audit) log(`audit: ${audit.file} (session ${audit.session}${recordBodies ? ", bodies recorded" : ", hashes only"})`);
-  log(`specfence ${VERSION}: serving ${count} of ${ops.length} operations read-only for ${new URL(policy.upstream.base_url).host} (pinned by "${pinned}")`);
+  log(`specfence ${VERSION}: serving ${exposed.length} of ${ops.length} operations (${writes} write${writes === 1 ? "" : "s"}, mode ${policy.mode}) for ${new URL(policy.upstream.base_url).host} (pinned by "${pinned}")`);
   await server.connect(new StdioServerTransport());
   return -1; // keep running until the client closes stdin
 }

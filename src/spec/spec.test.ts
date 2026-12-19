@@ -70,3 +70,22 @@ test("loadSpec: reads YAML or JSON files, rejects Swagger 2.0", async () => {
   await assert.rejects(loadSpec(join(dir, "b.json")), /swagger 2\.0/);
   await assert.rejects(loadSpec(join(dir, "missing.json")), SpecError);
 });
+
+test("a JSON request body becomes the body argument; other content types are left out", () => {
+  const ops = operations({
+    openapi: "3.0.3",
+    paths: {
+      "/pet": {
+        post: { operationId: "addPet", requestBody: { required: true, description: "the pet", content: { "application/xml": { schema: { type: "string" } }, "application/json; charset=utf-8": { schema: { $ref: "#/components/schemas/Pet" } } } } },
+        put: { operationId: "updatePet", requestBody: { content: { "application/x-www-form-urlencoded": { schema: { type: "object" } } } } },
+      },
+    },
+    components: { schemas: { Pet: { type: "object", properties: { name: { type: "string" } } } } },
+  });
+  assert.deepEqual(inputSchema(ops[0]), { type: "object", properties: { body: { type: "object", properties: { name: { type: "string" } }, description: "the pet" } }, required: ["body"] });
+  assert.equal(ops[1].body, undefined);
+  assert.throws(
+    () => operations({ openapi: "3.0.3", paths: { "/x": { post: { parameters: [{ name: "body", in: "query" }], requestBody: { content: { "application/json": {} } } } } } }),
+    /collides/,
+  );
+});

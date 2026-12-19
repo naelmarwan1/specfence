@@ -10,5 +10,8 @@ tools:
     - "GET /store/inventory"
   deny:
     - "** /user/**"
+limits:
+  requests_per_minute: 30
+  max_calls_per_session: 100
 audit:
   path: ./audit/session-{ts}.jsonl
