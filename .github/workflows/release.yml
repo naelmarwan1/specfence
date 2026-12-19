@@ -13,8 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      # No registry-url: it writes an .npmrc with a placeholder NODE_AUTH_TOKEN, and npm then skips the OIDC exchange.
       - uses: actions/setup-node@v5
-        with: { node-version: 22, cache: npm, registry-url: "https://registry.npmjs.org" }
+        with: { node-version: 24, cache: npm }
       - run: npm install -g npm@^11.5.1 # trusted publishing needs npm 11.5.1 or later
       - run: npm ci
       - name: tag matches package.json
