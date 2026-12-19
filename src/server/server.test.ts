@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Audit, REDACTED } from "../audit/audit.js";
 import { parsePolicy, resolveAuth, type Policy } from "../policy/policy.js";
 import { operations } from "../spec/spec.js";
-import { Budget, buildUrl, callTool, createServer, plan, toTool } from "./server.js";
+import { Budget, buildRequest, buildUrl, callTool, createServer, plan, toTool } from "./server.js";
 
 const TOKEN = "s3cret-token-value";
 const spec = {
@@ -235,4 +235,56 @@ test("budgets: the rate limit says when to retry, the session cap says stop, den
   assert.equal((await go()).path, "/v1/pets");
   t = 120_000;
   assert.deepEqual([(await go()).error, seen.length], ["budget_exhausted", 3]);
+});
+
+test("parameters serialize by OpenAPI style; cookies, headers and form bodies are sent", () => {
+  const [styles, form, multipart] = operations({
+    openapi: "3.0.3",
+    paths: {
+      "/s/{id}": {
+        get: {
+          operationId: "styles",
+          parameters: [
+            { name: "id", in: "path", required: true, style: "matrix", explode: true },
+            { name: "id", in: "query" },
+            { name: "ids", in: "query", explode: false },
+            { name: "f", in: "query", style: "deepObject", explode: true },
+            { name: "p", in: "query", style: "pipeDelimited" },
+            { name: "o", in: "query" },
+            { name: "sid", in: "cookie" },
+            { name: "X-Tags", in: "header" },
+          ],
+        },
+      },
+      "/f": {
+        post: { operationId: "form", requestBody: { content: { "application/x-www-form-urlencoded": {} } } },
+        put: { operationId: "multipart", requestBody: { content: { "multipart/form-data": {} } } },
+      },
+    },
+  });
+  const r = buildRequest("http://h.example/v1", styles, { path_id: ["a", "b"], query_id: 7, ids: [1, 2], f: { color: "red" }, p: ["x", "y"], o: { a: 1 }, sid: "a b", "X-Tags": ["t1", "t2"] });
+  assert.equal(r.url.pathname, "/v1/s/;id=a;id=b");
+  assert.deepEqual([...r.url.searchParams], [["id", "7"], ["ids", "1,2"], ["f[color]", "red"], ["p", "x|y"], ["a", "1"]]);
+  assert.deepEqual(r.headers, { "x-tags": "t1,t2", cookie: "sid=a%20b" });
+  assert.throws(() => buildRequest("http://h.example", styles, { path_id: ["a", "../admin"] }), /single path segment/);
+
+  const f = buildRequest("http://h.example", form, { body: { name: "Rex", tags: ["a", "b"] } });
+  assert.deepEqual([String(f.body), f.headers["content-type"]], ["name=Rex&tags=a&tags=b", "application/x-www-form-urlencoded"]);
+  const m = buildRequest("http://h.example", multipart, { body: { name: "Rex" } });
+  assert.ok(m.body instanceof FormData && m.headers["content-type"] === undefined);
+  assert.throws(() => buildRequest("http://h.example", form, { body: "name=Rex" }), /object of form fields/);
+});
+
+test("tools.redact hides response fields from the agent; the audit log keeps its own redaction", async () => {
+  const port = (upstream.address() as AddressInfo).port;
+  const p = parsePolicy(
+    `version: 1\nspec: x\nupstream:\n  base_url: http://127.0.0.1:${port}/v1\n  allowed_hosts: ["127.0.0.1"]\ntools:\n  allow: ["GET /echo"]\n  redact: ["$.body.host", "$..connection"]`,
+    "/repo",
+    {},
+  );
+  const audit = new Audit(join(mkdtempSync(join(tmpdir(), "specfence-")), "a.jsonl"), [], true);
+  const fence = { policy: p, operations: operations(spec), audit };
+  const shown = text(await callTool(fence, plan(p, fence.operations), "echo", {}));
+  assert.deepEqual([shown.host, shown.connection], [REDACTED, REDACTED]);
+  assert.match(JSON.parse(readFileSync(audit.file, "utf8")).res.host, /^127\.0\.0\.1:/);
 });

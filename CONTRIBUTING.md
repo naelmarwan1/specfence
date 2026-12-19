@@ -7,3 +7,4 @@ Ground rules:
 - Conventional commits (`feat:`, `fix:`, `docs:` ...).
 - Sign-off required (`git commit -s`, DCO).
 - Safety-relevant changes (policy engine, credential handling, audit) require a test *and* an update to `docs/safety-model.md` in the same PR.
+- `npm test` and `npm run evals` pass before a PR. A new bypass class gets a containment scenario in `evals/containment.ts`.

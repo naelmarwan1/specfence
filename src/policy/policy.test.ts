@@ -65,6 +65,7 @@ test("parse fails closed on anything unexpected", () => {
     [base('  unlock: ["POST /pets/**"]'), /list each route/],
     [base("limits:\n  requests_per_minute: 0"), /whole number above 0/],
     [base("limits:\n  burst: 5"), /unknown key in limits: burst/],
+    [base('  redact: ["$.a[?(@.b)]"]'), /tools\.redact\[0\]: unsupported JSONPath/],
     [base("mode: yolo"), /mode must be/],
     [base("auth:\n  type: oauth\n  token: x"), /auth\.type/],
     [base("auth:\n  type: bearer\n  token: x\n  header: X"), /api_key only/],

@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttp, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -123,5 +123,36 @@ test("an audit log without recorded bodies, or with nothing allowed, can't be re
   assert.throws(() => readSession(file("hashes.jsonl", [allowed])), (e) => e instanceof ReplayError && /--record-bodies/.test(e.message));
   assert.throws(() => readSession(file("denied.jsonl", [{ ...allowed, decision: "deny", status: null }])), /nothing to replay/);
   writeFileSync(join(dir, "bad.jsonl"), "{not json");
-  assert.throws(() => readSession(join(dir, "bad.jsonl")), /bad\.jsonl:1 is not a JSON line/);
+  assert.throws(() => readSession(join(dir, "bad.jsonl")), /bad\.jsonl fails verification, so it is not replayed: line 1 is not JSON/);
+});
+
+test("--assert-body compares the response with the recorded one; --session picks one session; a broken chain is refused", async () => {
+  drift = false;
+  const file = await record();
+  const calls = readSession(file);
+  assert.deepEqual((await replay(fenceFor(), calls.slice(0, 3), { assertBody: true })).map((r) => r.verdict), ["pass", "pass", "pass"]);
+  drift = true;
+  assert.equal((await replay(fenceFor(), calls.slice(0, 1), { assertBody: true }))[0].detail, "200: the response body differs from the recorded one");
+
+  assert.equal(readSession(file, calls[0].session.slice(0, 8)).length, 5);
+  assert.throws(() => readSession(file, "nope"), new RegExp(`no replayable call in session nope; .* holds ${calls[0].session}`));
+
+  const raw = readFileSync(file, "utf8").split("\n");
+  writeFileSync(file, [raw[0], raw[2], raw[1], ...raw.slice(3)].join("\n"));
+  assert.throws(() => readSession(file), /fails verification/);
+});
+
+test("schemas: 3.1 validates as 2020-12, 3.0 booleans become draft-07 bounds, formats are checked", async () => {
+  drift = false;
+  const calls = readSession(await record()).slice(0, 1); // pets_list_pets -> [{ name: "Rex" }]
+  const withSchema = (schema: object, openapi: string) => {
+    const f = fenceFor();
+    f.operations.find((o) => o.name === "pets_list_pets")!.responses["200"] = schema as Record<string, unknown>;
+    return { ...f, openapi };
+  };
+  const check = async (schema: object, openapi = "3.0.3") => (await replay(withSchema(schema, openapi), calls, { assertSchema: true }))[0];
+  assert.equal((await check({ type: "array", prefixItems: [{ type: "object", required: ["name"] }], items: false }, "3.1.0")).verdict, "pass");
+  assert.equal((await check({ type: "array", prefixItems: [{ type: "string" }] }, "3.1.0")).verdict, "fail");
+  assert.equal((await check({ type: "array", maxItems: 1, minItems: 0, items: { type: "object", properties: { name: { type: "string", format: "date-time" } } } })).verdict, "fail");
+  assert.equal((await check({ type: "array", minItems: 0, exclusiveMinimum: true, items: { type: "object", properties: { name: { type: "string", format: "custom-thing" } } } })).verdict, "pass");
 });

@@ -22,7 +22,7 @@ export interface Policy {
   spec: string;
   upstream: { base_url: string; allowed_hosts: string[] };
   mode: Mode;
-  tools: { allow: Route[]; unlock: Route[]; deny: Route[] };
+  tools: { allow: Route[]; unlock: Route[]; deny: Route[]; redact: Step[][] }; // redact: response fields the agent never sees
   auth?: Auth;
   limits?: Limits;
   audit?: { path: string; redact: Step[][] }; // path: absolute, {ts} still unexpanded
@@ -95,8 +95,8 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
     throw new PolicyError(`mode must be read_only, safe_writes or full, got ${JSON.stringify(mode)}`);
 
   const t = doc.tools === undefined ? {} : mapping(doc.tools, "tools");
-  onlyKeys(t, ["allow", "unlock", "deny"], "tools");
-  const tools = { allow: routes(t.allow, "tools.allow"), unlock: routes(t.unlock, "tools.unlock"), deny: routes(t.deny, "tools.deny") };
+  onlyKeys(t, ["allow", "unlock", "deny", "redact"], "tools");
+  const tools = { allow: routes(t.allow, "tools.allow"), unlock: routes(t.unlock, "tools.unlock"), deny: routes(t.deny, "tools.deny"), redact: jsonPaths(t.redact, "tools.redact") };
   if (tools.allow.length === 0) warnings.push("tools.allow is empty: the server exposes no tools");
   // ADR 0003: writes open one route at a time, so an unlock rule must name its method and can't span segments with **.
   tools.unlock.forEach((r, i) => {
@@ -132,17 +132,7 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
   if (doc.audit !== undefined) {
     const a = mapping(doc.audit, "audit");
     onlyKeys(a, ["path", "redact"], "audit");
-    if (a.redact !== undefined && !Array.isArray(a.redact)) throw new PolicyError("audit.redact must be a list of JSONPath expressions");
-    const redact = ((a.redact ?? []) as unknown[]).map((r, i) => {
-      const field = `audit.redact[${i}]`;
-      const raw = str(r, field);
-      try {
-        return parseJsonPath(raw);
-      } catch (e) {
-        throw new PolicyError(`${field}: ${(e as Error).message}`);
-      }
-    });
-    audit = { path: resolve(baseDir, sub(a.path, "audit.path")), redact };
+    audit = { path: resolve(baseDir, sub(a.path, "audit.path")), redact: jsonPaths(a.redact, "audit.redact") };
   } else warnings.push("audit is not configured: calls are not recorded");
 
   return { spec, upstream: { base_url, allowed_hosts }, mode, tools, auth, limits, audit, warnings };
@@ -205,6 +195,19 @@ export function parseRoute(raw: string): Route {
 function hostRegex(pattern: string): RegExp {
   // "*" stands for exactly one DNS label, so "*.staging.example.com" never matches "staging.example.com.evil.io".
   return new RegExp(`^${pattern.split("*").map(escape).join("[^.]+")}$`, "i");
+}
+
+function jsonPaths(v: unknown, field: string): Step[][] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new PolicyError(`${field} must be a list of JSONPath expressions`);
+  return v.map((r, i) => {
+    const raw = str(r, `${field}[${i}]`);
+    try {
+      return parseJsonPath(raw);
+    } catch (e) {
+      throw new PolicyError(`${field}[${i}]: ${(e as Error).message}`);
+    }
+  });
 }
 
 function routes(v: unknown, field: string): Route[] {

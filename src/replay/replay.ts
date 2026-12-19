@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { Ajv } from "ajv";
-import { REDACTED } from "../audit/audit.js";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
+import { hash, parseBody, REDACTED, redact, verifyChain } from "../audit/audit.js";
 import { call, plan, type Fence } from "../server/server.js";
 import type { Operation } from "../spec/spec.js";
 
@@ -14,6 +16,7 @@ export interface Recorded {
   tool: string;
   status: number;
   req: Record<string, unknown>;
+  res_hash: string | null;
 }
 
 export interface Outcome {
@@ -26,18 +29,24 @@ export interface Outcome {
 export interface Options {
   assertStatus?: boolean;
   assertSchema?: boolean;
+  assertBody?: boolean;
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** The allowed calls in an audit file that reached the upstream, in order. Needs a session recorded with --record-bodies. */
-export function readSession(file: string): Recorded[] {
+/**
+ * The allowed calls in an audit file that reached the upstream, in order, optionally from one session (an id prefix).
+ * Needs a session recorded with --record-bodies, and a log whose hash chain holds.
+ */
+export function readSession(file: string, session?: string): Recorded[] {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (e) {
     throw new ReplayError(`cannot read audit log ${file}: ${(e as Error).message}`);
   }
-  const calls: Recorded[] = [];
+  const chain = verifyChain(text);
+  if (chain.error) throw new ReplayError(`${file} fails verification, so it is not replayed: ${chain.error}`);
+  let calls: Recorded[] = [];
   text.split("\n").forEach((raw, i) => {
     if (!raw.trim()) return;
     let l: Record<string, any>;
@@ -48,9 +57,15 @@ export function readSession(file: string): Recorded[] {
     }
     if (l.decision !== "allow" || typeof l.status !== "number") return; // denied and failed attempts never happened upstream
     if (!l.req || typeof l.req !== "object") throw new ReplayError(`${file}:${i + 1} has no recorded arguments; record the session with serve --record-bodies`);
-    calls.push({ line: i + 1, session: String(l.session), tool: String(l.tool), status: l.status, req: l.req });
+    if (l.req_truncated) throw new ReplayError(`${file}:${i + 1} has truncated arguments, so it can't be re-sent`);
+    calls.push({ line: i + 1, session: String(l.session), tool: String(l.tool), status: l.status, req: l.req, res_hash: l.res_hash ?? null });
   });
   if (calls.length === 0) throw new ReplayError(`${file} has no allowed call that reached the upstream: nothing to replay`);
+  if (session) {
+    const all = [...new Set(calls.map((c) => c.session))];
+    calls = calls.filter((c) => c.session.startsWith(session));
+    if (calls.length === 0) throw new ReplayError(`no replayable call in session ${session}; ${file} holds ${all.join(", ")}`);
+  }
   return calls;
 }
 
@@ -58,8 +73,12 @@ export function readSession(file: string): Recorded[] {
 export async function replay(fence: Fence, calls: Recorded[], opts: Options = {}): Promise<Outcome[]> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const plans = plan(fence.policy, fence.operations);
-  // shortcut: draft-07 validation for OpenAPI 3.0 and 3.1 alike, formats unchecked; use Ajv2020 if a 3.1 spec needs prefixItems or $defs.
-  const ajv = new Ajv({ strict: false, validateFormats: false, logger: false });
+  // OpenAPI 3.1 schemas are JSON Schema 2020-12; 3.0 (and converted Swagger 2.0) schemas are closest to draft-07.
+  const v31 = fence.openapi?.startsWith("3.1") === true;
+  const ajv = v31 ? new Ajv2020({ strict: false, logger: false }) : new Ajv({ strict: false, logger: false });
+  addFormats.default(ajv); // date-time, email, uuid, uri, ...; unknown formats are ignored
+  for (const [name, ok] of Object.entries(NUMBER_FORMATS)) ajv.addFormat(name, { type: "number", validate: ok });
+  const redactPaths = fence.policy.audit?.redact ?? [];
   const out: Outcome[] = [];
 
   for (const c of calls) {
@@ -83,6 +102,11 @@ export async function replay(fence: Fence, calls: Recorded[], opts: Options = {}
       verdict("fail", `expected status ${c.status}, got ${a.status}`);
       continue;
     }
+    // The same redaction and hashing the audit log used, so an unchanged body hashes the same.
+    if (opts.assertBody && hash(redact({ body: parseBody(a.response ?? "") }, redactPaths)) !== c.res_hash) {
+      verdict("fail", `${a.status}: the response body differs from the recorded one`);
+      continue;
+    }
     if (!opts.assertSchema) {
       verdict("pass", String(a.status));
       continue;
@@ -95,7 +119,7 @@ export async function replay(fence: Fence, calls: Recorded[], opts: Options = {}
     let validate: ReturnType<typeof ajv.compile>;
     let body: unknown;
     try {
-      validate = ajv.compile(schema);
+      validate = ajv.compile(v31 ? schema : draft07(schema));
     } catch (e) {
       verdict("fail", `${a.status}: the spec's response schema does not compile: ${(e as Error).message}`);
       continue;
@@ -108,6 +132,28 @@ export async function replay(fence: Fence, calls: Recorded[], opts: Options = {}
     }
     if (validate(body)) verdict("pass", `${a.status}, matches the spec's schema`);
     else verdict("fail", `${a.status}: the response breaks the spec's schema: ${ajv.errorsText(validate.errors, { dataVar: "body" })}`);
+  }
+  return out;
+}
+
+const NUMBER_FORMATS: Record<string, (n: number) => boolean> = {
+  int32: (n) => Number.isInteger(n) && n >= -(2 ** 31) && n < 2 ** 31,
+  int64: (n) => Number.isInteger(n),
+  float: Number.isFinite,
+  double: Number.isFinite,
+};
+
+/** OpenAPI 3.0 keeps draft-04's boolean exclusiveMinimum/exclusiveMaximum; draft-07 wants the bound itself. */
+function draft07(s: unknown): any {
+  if (Array.isArray(s)) return s.map(draft07);
+  if (!s || typeof s !== "object") return s;
+  const out: Record<string, any> = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, draft07(v)]));
+  for (const [ex, bound] of [["exclusiveMinimum", "minimum"], ["exclusiveMaximum", "maximum"]]) {
+    if (typeof out[ex] !== "boolean") continue;
+    if (out[ex] && typeof out[bound] === "number") {
+      out[ex] = out[bound];
+      delete out[bound];
+    } else delete out[ex];
   }
   return out;
 }

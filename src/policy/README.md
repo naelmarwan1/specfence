@@ -8,5 +8,6 @@ Contract:
 - Precedence: `deny` > `unlock` > `allow` > mode default. A route that matches no rule is denied in every mode.
 - Modes: `read_only` (GET/HEAD only; `unlock` has no effect), `safe_writes` (`allow` opens reads, writes need `unlock`), `full` (`allow` opens writes too; `deny` still applies).
 - `unlock` entries name one write method and never use `**` (ADR 0003): writes open one route at a time.
+- `tools.redact`: JSONPath subset over `{ "body": <response> }`, applied before the agent sees a response. Separate from `audit.redact`.
 - `limits`: `requests_per_minute` (token bucket) and `max_calls_per_session` (hard cap), both whole numbers above 0. Enforced in `server/`.
 - A single pure function, `decide(policy, method, path) -> { allow, rule, reason, fix? }`, so it is trivially unit-testable. MCP annotations come from the HTTP method, in `server/`.

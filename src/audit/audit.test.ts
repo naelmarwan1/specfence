@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Audit, hash, parseJsonPath, redact, REDACTED, type Attempt } from "./audit.js";
+import { Audit, hash, lineHash, parseJsonPath, redact, REDACTED, verifyChain, type Attempt } from "./audit.js";
 
 test("the JSONPath subset parses; anything else is refused", () => {
   assert.deepEqual(parseJsonPath("$.body.password"), [
@@ -65,7 +65,7 @@ test("hashes only by default; one owner-only file per session", () => {
   audit.record(attempt());
   audit.record(attempt({ decision: "deny", rule: "mode: read_only", status: null, latency_ms: null, error: "denied_by_policy", response: undefined }));
   const [ok, denied] = lines(audit.file);
-  assert.deepEqual(Object.keys(ok), ["ts", "session", "tool", "method", "path", "decision", "rule", "status", "latency_ms", "req_hash", "res_hash"]);
+  assert.deepEqual(Object.keys(ok), ["ts", "session", "tool", "method", "path", "decision", "rule", "status", "latency_ms", "req_hash", "res_hash", "prev"]);
   assert.equal(ok.session, audit.session);
   assert.deepEqual([denied.decision, denied.rule, denied.res_hash, denied.error], ["deny", "mode: read_only", null, "denied_by_policy"]);
   assert.ok(!readFileSync(audit.file, "utf8").includes("hunter2"));
@@ -81,4 +81,40 @@ test("--record-bodies writes redacted bodies, and hashes are taken after redacti
   assert.deepEqual(first.res, { name: "Rex", password: REDACTED });
   assert.equal(first.req_hash, second.req_hash);
   assert.ok(!readFileSync(audit.file, "utf8").includes("hunter2"));
+});
+
+test("each line chains to the one before it, across sessions; edits, deletions and reordering break the chain", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "specfence-")), "a.jsonl");
+  const first = new Audit(file);
+  first.record(attempt());
+  first.record(attempt({ tool: "two" }));
+  new Audit(file).record(attempt({ tool: "three" })); // a template without {ts}: the next session appends and continues the chain
+  const text = readFileSync(file, "utf8");
+  const raw = text.trim().split("\n");
+  assert.deepEqual(verifyChain(text), { lines: 3, last: lineHash(raw[2]), unchained: 0 });
+  assert.equal(JSON.parse(raw[0]).prev, null);
+
+  const edited = [raw[0], raw[1].replace('"two"', '"owt"'), raw[2]].join("\n");
+  assert.match(verifyChain(edited).error ?? "", /^line 3: "prev"/);
+  assert.match(verifyChain([raw[0], raw[2]].join("\n")).error ?? "", /^line 2/);
+  assert.match(verifyChain([raw[1], raw[0], raw[2]].join("\n")).error ?? "", /^line 1/);
+  assert.equal(verifyChain("").lines, 0);
+
+  // Lines from before the hash chain may lead the file, never follow chained ones.
+  const legacy = JSON.stringify({ tool: "old" });
+  writeFileSync(file, `${legacy}\n`);
+  new Audit(file).record(attempt());
+  assert.deepEqual([verifyChain(readFileSync(file, "utf8")).unchained, verifyChain(readFileSync(file, "utf8")).error], [1, undefined]);
+  assert.match(verifyChain(`${raw[0]}\n${legacy}`).error ?? "", /no "prev" hash after chained lines/);
+});
+
+test("recorded bodies are capped, and the hash still covers all of the body", () => {
+  const audit = new Audit(join(mkdtempSync(join(tmpdir(), "specfence-")), "a.jsonl"), [], true);
+  const big = JSON.stringify({ blob: "x".repeat(150_000) });
+  audit.record(attempt({ response: big }));
+  const [line] = lines(audit.file);
+  assert.equal(line.res_truncated, true);
+  assert.equal(line.res.length, 100_001);
+  assert.equal(line.res_hash, hash({ body: JSON.parse(big) }));
+  assert.equal(line.req_truncated, undefined);
 });

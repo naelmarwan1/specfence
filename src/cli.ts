@@ -4,31 +4,43 @@
  *
  *   specfence check [--policy specfence.yaml]   validate the policy against the spec, print the effective tool list
  *   specfence serve [--policy specfence.yaml] [--record-bodies]   run the fenced MCP server on stdio
- *   specfence replay <audit.jsonl> [--policy specfence.yaml] [--assert-status] [--assert-schema]   re-run a recorded session as a test
+ *   specfence replay <audit.jsonl> [--policy specfence.yaml] [--assert-status] [--assert-schema] [--assert-body] [--session <id>]
+ *   specfence verify <audit.jsonl>   check an audit log's hash chain
+ *   specfence init --spec <path|url> [--policy specfence.yaml] [--base-url <url>] [--force]   scaffold a policy
  *
- * Planned: init (scaffold a policy). See README.md and docs/adr/.
+ * See README.md and docs/adr/.
  */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { scaffold } from "./init/init.js";
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { Audit } from "./audit/audit.js";
-import { loadPolicy, pinHost, PolicyError, READS, resolveAuth, type Policy, type Route } from "./policy/policy.js";
+import { Audit, verifyChain } from "./audit/audit.js";
+import { loadPolicy, parsePolicy, pinHost, PolicyError, READS, resolveAuth, type Policy, type Route } from "./policy/policy.js";
 import { ReplayError, readSession, replay } from "./replay/replay.js";
 import { createServer, plan, VERSION, type Fence } from "./server/server.js";
-import { loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
+import { INVISIBLE, loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
 
 const USAGE = `specfence ${VERSION}: policy-scoped MCP servers from OpenAPI specs
 
 Usage:
+  specfence init --spec <path|url>            scaffold specfence.yaml from a spec: read_only, every write closed
   specfence check [--policy specfence.yaml]   validate the policy against the spec and print the effective tool list
   specfence serve [--policy specfence.yaml]   run the fenced MCP server on stdio
   specfence replay <audit.jsonl> [--policy specfence.yaml]
                                               re-issue a recorded session's allowed calls through the fence, in order
+  specfence verify <audit.jsonl>              check an audit log's hash chain; prints the last line's hash to pin elsewhere
 
 Options:
   -p, --policy <file>   policy file (default: specfence.yaml)
+  --spec <path|url>     init: the OpenAPI 3.x or Swagger 2.0 document
+  --base-url <url>      init: the upstream to fence, when the spec's servers don't name it
+  --force               init: overwrite an existing policy file
   --record-bodies       serve: write redacted arguments and responses to the audit log, not only their hashes
   --assert-status       replay: each call must return the status it returned when recorded
   --assert-schema       replay: each response must match the spec's JSON schema for its status
+  --assert-body         replay: each response body must hash the same as the recorded one, after redaction
+  --session <id>        replay: only the session whose id starts with this
 
 Exit codes: 0 success, 1 a replayed call failed or the policy, spec or audit log is unusable, 2 usage error.
   -h, --help            show this help
@@ -41,6 +53,11 @@ async function main(argv: string[]): Promise<number> {
     options: { policy: { type: "string", short: "p", default: "specfence.yaml" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" }, "record-bodies": { type: "boolean" },
       "assert-status": { type: "boolean" },
       "assert-schema": { type: "boolean" },
+      "assert-body": { type: "boolean" },
+      session: { type: "string" },
+      spec: { type: "string" },
+      "base-url": { type: "string" },
+      force: { type: "boolean" },
     },
   });
   const [command, ...rest] = positionals;
@@ -48,11 +65,24 @@ async function main(argv: string[]): Promise<number> {
     out(values.version ? VERSION : USAGE);
     return command || values.version || values.help ? 0 : 1;
   }
+  if (command !== "init" && (values.spec || values["base-url"] || values.force)) throw new UsageError("--spec, --base-url and --force apply to init only");
+  if (command === "init") {
+    if (rest.length) throw new UsageError(`unexpected argument: ${rest[0]}`);
+    if (!values.spec) throw new UsageError("init needs --spec <path|url>");
+    return init(values.spec, values.policy, values["base-url"], values.force === true);
+  }
   if (command !== "serve" && values["record-bodies"]) throw new UsageError("--record-bodies applies to serve only");
-  if (command !== "replay" && (values["assert-status"] || values["assert-schema"])) throw new UsageError("--assert-status and --assert-schema apply to replay only");
-  if (command === "replay") {
-    if (rest.length !== 1) throw new UsageError("replay takes one audit log: specfence replay <audit.jsonl>");
-    return replayCommand(values.policy, rest[0], { assertStatus: values["assert-status"] === true, assertSchema: values["assert-schema"] === true });
+  if (command !== "replay" && (values["assert-status"] || values["assert-schema"] || values["assert-body"] || values.session))
+    throw new UsageError("--assert-status, --assert-schema, --assert-body and --session apply to replay only");
+  if (command === "replay" || command === "verify") {
+    if (rest.length !== 1) throw new UsageError(`${command} takes one audit log: specfence ${command} <audit.jsonl>`);
+    if (command === "verify") return verify(rest[0]);
+    return replayCommand(values.policy, rest[0], {
+      assertStatus: values["assert-status"] === true,
+      assertSchema: values["assert-schema"] === true,
+      assertBody: values["assert-body"] === true,
+      session: values.session,
+    });
   }
   if (rest.length) throw new UsageError(`unexpected argument: ${rest[0]}`);
   if (command === "check") return check(values.policy);
@@ -60,15 +90,16 @@ async function main(argv: string[]): Promise<number> {
   throw new UsageError(`unknown command "${command}"; run specfence --help`);
 }
 
-async function load(file: string): Promise<{ policy: Policy; pinned: string; ops: Operation[] }> {
+async function load(file: string): Promise<{ policy: Policy; pinned: string; ops: Operation[]; openapi: string; invisible: number }> {
   const policy = loadPolicy(file);
   const pinned = pinHost(policy);
-  const ops = operations(await loadSpec(policy.spec));
-  return { policy, pinned, ops };
+  const doc = await loadSpec(policy.spec);
+  const invisible = (JSON.stringify(doc).match(INVISIBLE) ?? []).length;
+  return { policy, pinned, ops: operations(doc), openapi: String(doc.openapi), invisible };
 }
 
 async function check(file: string): Promise<number> {
-  const { policy, pinned, ops } = await load(file);
+  const { policy, pinned, ops, invisible } = await load(file);
   const plans = plan(policy, ops);
   const exposed = plans.filter((p) => p.decision.allow);
   const denied = plans.filter((p) => !p.decision.allow);
@@ -76,6 +107,7 @@ async function check(file: string): Promise<number> {
     rs.filter((r) => !ops.some((o) => (r.method === "**" || r.method === o.method) && r.re.test(o.path))).map((r) => `${field} "${r.raw}" matches no operation in the spec`);
   const warnings = [...policy.warnings, ...unused(policy.tools.allow, "tools.allow"), ...unused(policy.tools.deny, "tools.deny"), ...unused(policy.tools.unlock, "tools.unlock")];
   if (policy.auth) warnings.push(...authNote(policy));
+  if (invisible) warnings.push(`the spec contains ${invisible} invisible character(s) (zero-width, bidi or tag); they are stripped from what the model sees, but check who wrote this spec`);
 
   const w = Math.max(4, ...plans.map((p) => p.op.name.length));
   const row = (p: (typeof plans)[number]) => `  ${p.op.name.padEnd(w)}  ${p.op.method.padEnd(6)} ${p.op.path}  (${p.decision.rule})`;
@@ -104,7 +136,7 @@ function authNote(policy: Policy): string[] {
 
 /** Everything serve and replay share: the policy, the spec, the credential and the audit log. Warnings go to stderr. */
 async function fence(file: string, recordBodies: boolean): Promise<{ fence: Fence; pinned: string }> {
-  const { policy, pinned, ops } = await load(file);
+  const { policy, pinned, ops, openapi } = await load(file);
   const auth = resolveAuth(policy);
   if (recordBodies && !policy.audit) throw new UsageError("--record-bodies needs audit.path in the policy");
   let audit: Audit | undefined;
@@ -115,7 +147,7 @@ async function fence(file: string, recordBodies: boolean): Promise<{ fence: Fenc
   }
   for (const w of policy.warnings) log(`warning: ${w}`);
   if (audit) log(`audit: ${audit.file} (session ${audit.session}${recordBodies ? ", bodies recorded" : ", hashes only"})`);
-  return { fence: { policy, operations: ops, auth, audit }, pinned };
+  return { fence: { policy, operations: ops, auth, audit, openapi }, pinned };
 }
 
 async function serve(file: string, recordBodies: boolean): Promise<number> {
@@ -129,18 +161,58 @@ async function serve(file: string, recordBodies: boolean): Promise<number> {
   return -1; // keep running until the client closes stdin
 }
 
-async function replayCommand(file: string, logFile: string, opts: { assertStatus: boolean; assertSchema: boolean }): Promise<number> {
-  const calls = readSession(logFile);
+async function replayCommand(file: string, logFile: string, opts: { assertStatus: boolean; assertSchema: boolean; assertBody: boolean; session?: string }): Promise<number> {
+  const calls = readSession(logFile, opts.session);
   const { fence: f, pinned } = await fence(file, false);
   out(`replay    ${logFile}  ${calls.length} call(s) from ${new Set(calls.map((c) => c.session)).size} session(s)`);
   out(`target    ${f.policy.upstream.base_url}  pinned by "${pinned}"`);
-  out(`asserts   ${[opts.assertStatus && "status", opts.assertSchema && "schema"].filter(Boolean).join(", ") || "none: a call passes when it reaches the upstream"}\n`);
+  out(`asserts   ${[opts.assertStatus && "status", opts.assertSchema && "schema", opts.assertBody && "body"].filter(Boolean).join(", ") || "none: a call passes when it reaches the upstream"}\n`);
   const results = await replay(f, calls, opts);
   const w = Math.max(...results.map((r) => r.tool.length));
   for (const r of results) out(`${r.verdict.toUpperCase().padEnd(4)}  ${r.tool.padEnd(w)}  ${r.detail}  (line ${r.line})`);
   const n = (v: string) => results.filter((r) => r.verdict === v).length;
   out(`\n${n("pass")} passed, ${n("fail")} failed, ${n("skip")} skipped`);
   return n("fail") ? 1 : 0;
+}
+
+async function init(spec: string, policyFile: string, baseUrl: string | undefined, force: boolean): Promise<number> {
+  if (existsSync(policyFile) && !force) throw new UsageError(`${policyFile} exists; pass --force to overwrite it`);
+  const url = /^https?:\/\//i.test(spec);
+  const source = url ? spec : resolve(spec);
+  const doc = await loadSpec(source);
+  const ref = url ? spec : relative(dirname(resolve(policyFile)), source) || ".";
+  const text = scaffold(doc, { spec: url || ref.startsWith(".") ? ref : `./${ref}`, specSource: source, baseUrl });
+  loadPolicyText(text, policyFile); // never write a policy specfence itself would refuse
+  writeFileSync(policyFile, text);
+  const writes = (text.match(/^ {2}# {3}- /gm) ?? []).length;
+  out(`wrote ${policyFile}: read_only, ${writes} write(s) listed under unlock but left closed`);
+  out(`next: review it, then run specfence check --policy ${policyFile}`);
+  return 0;
+}
+
+function loadPolicyText(text: string, policyFile: string): void {
+  parsePolicy(text, dirname(resolve(policyFile)), { API_TOKEN: "x", API_BASE_URL: "http://localhost" });
+}
+
+function verify(logFile: string): number {
+  let text: string;
+  try {
+    text = readFileSync(logFile, "utf8");
+  } catch (e) {
+    throw new ReplayError(`cannot read audit log ${logFile}: ${(e as Error).message}`);
+  }
+  const v = verifyChain(text);
+  if (v.error) {
+    out(`broken    ${logFile}: ${v.error}`);
+    return 1;
+  }
+  if (v.lines > 0 && v.lines === v.unchained) {
+    out(`unverifiable  ${logFile}: no line carries a hash chain (written before audit lines were chained)`);
+    return 1;
+  }
+  out(`ok        ${logFile}: ${v.lines} line(s), hash chain intact${v.unchained ? `; the first ${v.unchained} predate the chain` : ""}`);
+  out(`last      ${v.last ?? "none"}  (pin this elsewhere to detect lines cut from the end)`);
+  return 0;
 }
 
 class UsageError extends Error {}

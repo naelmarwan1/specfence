@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.4.** `check`, `serve` and `replay` work: stdio in all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted JSONL audit log, and recorded sessions replayed as regression tests. Streamable HTTP (v0.5) and fence mode (v0.6) are designed, not built yet. Not on npm yet: run it from source.
+> **Status: v0.4.1.** `init`, `check`, `serve`, `replay` and `verify` work: stdio in all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Streamable HTTP (v0.5) and fence mode (v0.6) are designed, not built yet. Not on npm yet: run it from source.
 
 ---
 
@@ -26,7 +26,8 @@ specfence is not another converter. It's the fence.
 - **Environment pinning.** The server refuses to start if the upstream URL doesn't match your `allowed_hosts` patterns. Prod hostnames simply cannot be fenced by accident.
 - **Credential isolation.** Tokens come from the environment and are injected upstream-side. The model never sees them — not in tool schemas, not in results, not in the audit log.
 - **Budgets.** Rate limits and per-session call caps, because an agent in a retry loop is a denial-of-service you're paying for twice.
-- **Audit → replay.** Every attempted call becomes a JSONL line. Record a session with bodies, and `specfence replay` re-runs it as a regression test in CI. *Every agent exploration session is a candidate regression test.*
+- **Audit → replay.** Every attempted call becomes a hash-chained JSONL line, so an edited or deleted line shows. Record a session with bodies, and `specfence replay` re-runs it as a regression test in CI. *Every agent exploration session is a candidate regression test.*
+- **Spec hygiene.** Invisible characters, examples and `x-` extensions are stripped from what the model reads, and `$ref`s can't leave the spec's folder or origin.
 - **Honest tool metadata.** HTTP method + policy are mapped onto MCP annotations (`readOnlyHint`, `destructiveHint`), so clients that render confirmations get the truth.
 
 ## How it works
@@ -55,7 +56,9 @@ node dist/cli.js replay examples/petstore/audit/session-<ts>.jsonl \
   --policy examples/petstore/specfence.yaml --assert-status --assert-schema
 ```
 
-Every call the agent attempts, allowed or denied, is appended to `examples/petstore/audit/session-<ts>.jsonl`: hashes by default, redacted arguments and responses with `serve --record-bodies`. `replay` re-issues the allowed calls in order through the same fence, so the current policy decides each one again. `--assert-status` expects the recorded status; `--assert-schema` checks each response against the spec's JSON schema. It exits 1 when any call fails, so it can gate CI. `specfence init` (scaffold a policy from a spec) and `npx specfence` arrive with the npm release.
+Every call the agent attempts, allowed or denied, is appended to `examples/petstore/audit/session-<ts>.jsonl`: hashes by default, redacted arguments and responses with `serve --record-bodies`. `replay` re-issues the allowed calls in order through the same fence, so the current policy decides each one again. `--assert-status` expects the recorded status, `--assert-schema` checks each response against the spec's JSON schema and `--assert-body` expects the recorded body. It exits 1 when any call fails, so it can gate CI. Each audit line carries the hash of the line before it: `specfence verify <audit.jsonl>` catches an edited, deleted or reordered line, and `replay` refuses a log that fails it.
+
+To fence your own API, `node dist/cli.js init --spec <path|url>` writes a starter `specfence.yaml`: `read_only`, reads allowed by first path segment, and every write listed under `unlock` but commented out. `npx specfence` arrives with the npm release.
 
 ## The policy file
 
@@ -79,8 +82,11 @@ tools:
     - "GET /transactions/**"
   unlock:                   # writes are opt-in, one route at a time
     - "POST /transactions/*/stop"
-  deny:                     # never exposed, in any mode
+    deny:                     # never exposed, in any mode
     - "** /admin/**"
+  redact:                   # response fields the agent never sees
+    - "$..email"
+
 
 auth:
   type: bearer
@@ -116,7 +122,8 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 | v0.2 | Audit JSONL, redaction. **Shipped** |
 | v0.3 | `safe_writes` + `unlock`, rate limits, session budgets. **Shipped** |
 | v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests. **Shipped** |
-| v0.5 | Streamable HTTP transport, CitrineOS flagship example, eval suite |
+| v0.4.1 | Hardening: `init`, hash-chained audit + `verify`, spec sanitizing, Swagger 2.0 and external `$ref`s, cookie, form and styled parameters, `tools.redact`, `replay --assert-body --session`, containment evals in CI. **Shipped** |
+| v0.5 | Streamable HTTP transport, CitrineOS flagship example, capability evals |
 | v0.6 | Fence mode for *existing* MCP servers (policy proxy in front of any server) |
 
 ## Who's behind this
