@@ -69,6 +69,10 @@ test("parse fails closed on anything unexpected", () => {
     ["version: 1\nspec: x\nupstream:\n  base_url: ${MISSING}\n  allowed_hosts: [x]", /MISSING is not set/],
     ["version: 1\nspec: [", /not valid YAML/],
     ["- just a list", /must be a mapping/],
+    [base("audit:\n  redact: [$.a]"), /audit\.path must be/],
+    [base("audit:\n  path: x\n  redact: [\"$.a[?(@.b)]\"]"), /audit\.redact\[0\]: unsupported JSONPath/],
+    [base("audit:\n  path: x\n  redact: $.a"), /must be a list/],
+    [base("audit:\n  path: x\n  rotate: daily"), /unknown key in audit: rotate/],
   ];
   for (const [text, re] of bad) assert.throws(() => parsePolicy(text, "/repo", {}), re, text);
 });
@@ -82,8 +86,10 @@ test("parse substitutes env vars, resolves spec paths, keeps the token unresolve
   assert.equal(p.spec, "/repo/specs/api.json");
   assert.equal(p.upstream.base_url, "http://localhost:3000");
   assert.equal(p.auth?.token, "${TOKEN}");
-  assert.ok(p.warnings.some((w) => /audit/.test(w)));
+  assert.equal(p.audit?.path, "/repo/x");
+  assert.ok(!p.warnings.some((w) => /audit/.test(w)));
   assert.ok(p.warnings.some((w) => /tools\.allow is empty/.test(w)));
+  assert.ok(policy().warnings.some((w) => /audit is not configured/.test(w)));
 });
 
 test("host pinning: one label per *, port ignored, mismatch refuses to start", () => {

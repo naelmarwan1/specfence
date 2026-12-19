@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
+import { parseJsonPath, type Step } from "../audit/audit.js";
 
 /** Any problem with the policy. Callers refuse to start on it: fail closed. */
 export class PolicyError extends Error {}
@@ -23,6 +24,7 @@ export interface Policy {
   mode: "read_only";
   tools: { allow: Route[]; unlock: Route[]; deny: Route[] };
   auth?: Auth;
+  audit?: { path: string; redact: Step[][] }; // path: absolute, {ts} still unexpanded
   warnings: string[];
 }
 
@@ -81,7 +83,7 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
 
   const mode = doc.mode ?? "read_only";
   if (mode === "safe_writes" || mode === "full")
-    throw new PolicyError(`mode ${mode} lands in v0.3; v0.1 serves read_only only`);
+    throw new PolicyError(`mode ${mode} lands in v0.3; this version serves read_only only`);
   if (mode !== "read_only") throw new PolicyError(`mode must be read_only, safe_writes or full, got ${JSON.stringify(mode)}`);
 
   const t = doc.tools === undefined ? {} : mapping(doc.tools, "tools");
@@ -101,9 +103,25 @@ export function parsePolicy(text: string, baseDir: string, env: Env = process.en
   }
 
   if (doc.limits !== undefined) warnings.push("limits are not enforced until v0.3");
-  if (doc.audit !== undefined) warnings.push("audit is not written until v0.2");
 
-  return { spec, upstream: { base_url, allowed_hosts }, mode, tools, auth, warnings };
+  let audit: Policy["audit"];
+  if (doc.audit !== undefined) {
+    const a = mapping(doc.audit, "audit");
+    onlyKeys(a, ["path", "redact"], "audit");
+    if (a.redact !== undefined && !Array.isArray(a.redact)) throw new PolicyError("audit.redact must be a list of JSONPath expressions");
+    const redact = ((a.redact ?? []) as unknown[]).map((r, i) => {
+      const field = `audit.redact[${i}]`;
+      const raw = str(r, field);
+      try {
+        return parseJsonPath(raw);
+      } catch (e) {
+        throw new PolicyError(`${field}: ${(e as Error).message}`);
+      }
+    });
+    audit = { path: resolve(baseDir, sub(a.path, "audit.path")), redact };
+  } else warnings.push("audit is not configured: calls are not recorded");
+
+  return { spec, upstream: { base_url, allowed_hosts }, mode, tools, auth, audit, warnings };
 }
 
 /** The whole policy decision for one operation. Pure: no I/O, no state. */

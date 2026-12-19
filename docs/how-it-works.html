@@ -179,8 +179,8 @@ td b{display:block}
 </div></section>
 
 <section class="band hero" id="status"><div class="wrap">
-<h2>Where it stands: v0.1</h2>
-<p>v0.1 runs: <code>check</code> and <code>serve</code> over stdio in read_only mode, with host pinning and credential injection pulled forward. The policy gate, host pin and credential gate in the simulator work as shown. Budgets (v0.3) and the audit line (v0.2) are still design, as are safe_writes and full mode.</p>
+<h2>Where it stands: v0.2</h2>
+<p>v0.2 runs: <code>check</code> and <code>serve</code> over stdio in read_only mode, with host pinning, credential injection and the audit log. The policy gate, host pin, credential gate and audit line in the simulator work as shown. Budgets, safe_writes and full mode (v0.3) are still design.</p>
 <ol class="steps" id="road"></ol>
 </div></section>
 
@@ -226,7 +226,7 @@ function yaml(hk,ok){
  return L.map(([k,t])=>k&&k===hk?'<span class="hit'+(ok?" ok":"")+'">'+esc(t)+"</span>":esc(t)).join("\n");
 }
 
-const audit=o=>JSON.stringify(Object.assign({ts:"2026-12-18T03:00:12Z",session:"nightly-0412"},o),null,2);
+const audit=o=>JSON.stringify(Object.assign({ts:"2026-12-18T03:00:12Z",session:"9b429ca8-f005-4ed3-95fc-7c3afc180c52"},o),null,2);
 
 function run(){
  const[,m,p,tool,body]=REQ.find(r=>r[0]===S.req);
@@ -242,12 +242,12 @@ function run(){
   st=["pass","stop","skip","skip"];lab=["Started on staging","Denied","",""];hk=d.key||"";
   vh="Denied by policy";vp=d.why+" Nothing reached the network.";
   ag="// "+tool+" is not in tools/list, so the agent\n// can't see it. Called by name anyway:\n"+JSON.stringify({isError:true,blocked:m+" "+p,rule:d.rule,fix:d.fix},null,2);
-  au=audit({...base,decision:"deny",rule:d.rule,status:null,latency_ms:0,req_hash:"sha256:4be1c09a",res_hash:null});
+  au=audit({...base,decision:"deny",rule:d.rule,status:null,latency_ms:null,req_hash:"sha256:4be1c09a",res_hash:null});
  }else if(S.bud==="out"){
   st=["pass","pass","stop","skip"];lab=["Started on staging","Allowed","Cap reached",""];hk="cap";
   vh="Stopped by the session cap";vp="The policy allows the call, but this session has spent all 200 calls. The agent gets a denial that tells it to stop, not a 429 it would retry.";
   ag=JSON.stringify({isError:true,blocked:m+" "+p,rule:"limits.max_calls_per_session: 200",fix:"Budget exhausted. Stop and report; start a new session to continue."},null,2);
-  au=audit({...base,decision:"deny",rule:"budget: max_calls_per_session",status:null,latency_ms:0,req_hash:"sha256:4be1c09a",res_hash:null});
+  au=audit({...base,decision:"deny",rule:"budget: max_calls_per_session",status:null,latency_ms:null,req_hash:"sha256:4be1c09a",res_hash:null});
  }else{
   ok=true;st=["pass","pass","pass","pass"];lab=["Started on staging","Allowed","Within budget","Token added"];hk=d.key;
   vh="Allowed and sent upstream";vp=d.why+" On the way out, specfence adds Authorization: Bearer from $API_TOKEN. The token never appears in tool schemas, results, errors or the audit log.";
@@ -305,7 +305,7 @@ const OOS=[
  ["Network egress in general","specfence governs calls that go through it. It can't stop an agent with a shell from running curl; pair it with sandbox-level egress rules."]];
 $("oos").innerHTML=OOS.map(([n,t])=>'<div class="row"><h3>'+esc(n)+"</h3><p>"+esc(t)+"</p></div>").join("");
 
-const RD=[["v0.1","Shipped: serve and check, stdio, read_only, host pinning, credentials"],["v0.2","Audit JSONL, redaction"],["v0.3","safe_writes and unlock, rate limits, session budgets"],["v0.4","replay --assert-status --assert-schema"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
+const RD=[["v0.1–v0.2","Shipped: serve and check, stdio, read_only, host pinning, credentials, audit JSONL, redaction"],["v0.3","safe_writes and unlock, rate limits, session budgets"],["v0.4","replay --assert-status --assert-schema"],["v0.5","Streamable HTTP, CitrineOS flagship example, eval suite"],["v0.6","Fence mode in front of existing MCP servers"]];
 $("road").innerHTML=RD.map(([v,t],i)=>'<li class="'+(i?"":"now")+'"><b>'+esc(v)+"</b><span>"+esc(t)+"</span></li>").join("");
 
 const start=d=>{if(d&&d.req)S={...S,...d};run()};

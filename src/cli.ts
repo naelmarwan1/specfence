@@ -3,12 +3,13 @@
  * specfence: policy-scoped MCP servers from OpenAPI specs.
  *
  *   specfence check [--policy specfence.yaml]   validate the policy against the spec, print the effective tool list
- *   specfence serve [--policy specfence.yaml]   run the fenced MCP server on stdio
+ *   specfence serve [--policy specfence.yaml] [--record-bodies]   run the fenced MCP server on stdio
  *
  * Planned: init (scaffold a policy), replay (v0.4). See README.md and docs/adr/.
  */
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { Audit } from "./audit/audit.js";
 import { loadPolicy, pinHost, PolicyError, resolveAuth, type Policy, type Route } from "./policy/policy.js";
 import { createServer, plan, VERSION } from "./server/server.js";
 import { loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
@@ -21,6 +22,7 @@ Usage:
 
 Options:
   -p, --policy <file>   policy file (default: specfence.yaml)
+  --record-bodies       serve: write redacted arguments and responses to the audit log, not only their hashes
   -h, --help            show this help
   -v, --version         print the version`;
 
@@ -28,7 +30,7 @@ async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { policy: { type: "string", short: "p", default: "specfence.yaml" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+    options: { policy: { type: "string", short: "p", default: "specfence.yaml" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" }, "record-bodies": { type: "boolean" } },
   });
   const [command, ...rest] = positionals;
   if (values.version || values.help || !command) {
@@ -36,8 +38,9 @@ async function main(argv: string[]): Promise<number> {
     return command || values.version || values.help ? 0 : 1;
   }
   if (rest.length) throw new UsageError(`unexpected argument: ${rest[0]}`);
+  if (command === "check" && values["record-bodies"]) throw new UsageError("--record-bodies applies to serve only");
   if (command === "check") return check(values.policy);
-  if (command === "serve") return serve(values.policy);
+  if (command === "serve") return serve(values.policy, values["record-bodies"] === true);
   throw new UsageError(`unknown command "${command}"; run specfence --help`);
 }
 
@@ -63,6 +66,7 @@ async function check(file: string): Promise<number> {
   out(`policy    ${file} (mode ${policy.mode})`);
   out(`upstream  ${policy.upstream.base_url}  pinned by "${pinned}"`);
   out(`spec      ${policy.spec}  ${ops.length} operations`);
+  out(`audit     ${policy.audit ? `${policy.audit.path}  redacting ${policy.audit.redact.length} path(s)` : "none"}`);
   out(`\nexposed (${exposed.length})`);
   out(exposed.length ? exposed.map(row).join("\n") : "  none");
   out(`\ndenied (${denied.length})`);
@@ -80,12 +84,20 @@ function authNote(policy: Policy): string[] {
   }
 }
 
-async function serve(file: string): Promise<number> {
+async function serve(file: string, recordBodies: boolean): Promise<number> {
   const { policy, pinned, ops } = await load(file);
   const auth = resolveAuth(policy);
-  const server = createServer({ policy, operations: ops, auth });
+  if (recordBodies && !policy.audit) throw new UsageError("--record-bodies needs audit.path in the policy");
+  let audit: Audit | undefined;
+  try {
+    audit = policy.audit && new Audit(policy.audit.path, policy.audit.redact, recordBodies);
+  } catch (e) {
+    throw new PolicyError(`refusing to start: cannot open the audit log: ${(e as Error).message}`);
+  }
+  const server = createServer({ policy, operations: ops, auth, audit });
   const count = plan(policy, ops).filter((p) => p.decision.allow).length;
   for (const w of policy.warnings) log(`warning: ${w}`);
+  if (audit) log(`audit: ${audit.file} (session ${audit.session}${recordBodies ? ", bodies recorded" : ", hashes only"})`);
   log(`specfence ${VERSION}: serving ${count} of ${ops.length} operations read-only for ${new URL(policy.upstream.base_url).host} (pinned by "${pinned}")`);
   await server.connect(new StdioServerTransport());
   return -1; // keep running until the client closes stdin

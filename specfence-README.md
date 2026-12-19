@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.1.** `check` and `serve` work over stdio in `read_only` mode, with host pinning and credential injection. Audit (v0.2), writes and budgets (v0.3) and replay (v0.4) are designed, not built yet. Not on npm yet: run it from source.
+> **Status: v0.2.** `check` and `serve` work over stdio in `read_only` mode, with host pinning, credential injection and a redacted JSONL audit log. Writes and budgets (v0.3) and replay (v0.4) are designed, not built yet. Not on npm yet: run it from source.
 
 ---
 
@@ -39,7 +39,7 @@ Every call passes the same checks before any network I/O. A denied call never re
 
 If you want maximum coverage of a trusted API for interactive, supervised use — use FastMCP or openapi-mcp-generator; they're excellent at that. Use specfence when the caller is autonomous, scheduled, or aimed at anything with a blast radius.
 
-## Quickstart (v0.1, from source)
+## Quickstart (from source)
 
 ```bash
 npm install && npm run build
@@ -51,7 +51,7 @@ node dist/cli.js check --policy examples/petstore/specfence.yaml
 claude mcp add petstore -- node "$PWD/dist/cli.js" serve --policy "$PWD/examples/petstore/specfence.yaml"
 ```
 
-`specfence init` (scaffold a policy from a spec) and `npx specfence` arrive with the npm release.
+Every call the agent attempts, allowed or denied, is appended to `examples/petstore/audit/session-<ts>.jsonl`: hashes by default, redacted arguments and responses with `serve --record-bodies`. `specfence init` (scaffold a policy from a spec) and `npx specfence` arrive with the npm release.
 
 ## The policy file
 
@@ -109,7 +109,7 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 | Version | Scope |
 |---|---|
 | v0.1 | `serve` + `check`, stdio transport, `read_only` mode, Petstore example. **Shipped**, with environment pinning and credential injection pulled forward |
-| v0.2 | Audit JSONL, redaction |
+| v0.2 | Audit JSONL, redaction. **Shipped** |
 | v0.3 | `safe_writes` + `unlock`, rate limits, session budgets |
 | v0.4 | `replay --assert-status --assert-schema` — sessions as regression tests |
 | v0.5 | Streamable HTTP transport, CitrineOS flagship example, eval suite |

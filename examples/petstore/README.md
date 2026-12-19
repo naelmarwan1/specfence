@@ -11,7 +11,8 @@ node dist/cli.js serve --policy examples/petstore/specfence.yaml   # stdio MCP s
 Register the `serve` command in any MCP client and ask the agent to
 "find all available pets and summarize inventory." Then ask it to
 *delete* one — and read the denial it gets back: what was blocked,
-which rule fired, what to edit. That denial is the product. (The audit
-line that records the attempt arrives in v0.2.)
+which rule fired, what to edit. That denial is the product. Then open
+`examples/petstore/audit/session-<ts>.jsonl`: the attempt is there too,
+with the rule that fired.
 
-Status: runnable at v0.1.
+Status: runnable since v0.1; audited since v0.2.

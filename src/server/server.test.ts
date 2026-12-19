@@ -1,10 +1,14 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as createHttp, type IncomingMessage, type Server as HttpServer } from "node:http";
+import { mkdtempSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { parsePolicy, resolveAuth } from "../policy/policy.js";
+import { Audit, REDACTED } from "../audit/audit.js";
+import { parsePolicy, resolveAuth, type Policy } from "../policy/policy.js";
 import { operations } from "../spec/spec.js";
 import { buildUrl, callTool, createServer, plan } from "./server.js";
 
@@ -20,31 +24,34 @@ const spec = {
     "/admin/users": { get: { operationId: "listUsers", tags: ["admin"] } },
     "/moved": { get: { operationId: "moved" } },
     "/broken": { get: { operationId: "broken" } },
+    "/echo": { get: { operationId: "echo" } },
   },
 };
 
 let upstream: HttpServer;
 let seen: IncomingMessage[] = [];
 let client: Client;
+let policy: Policy;
 
 before(async () => {
   upstream = createHttp((req, res) => {
     seen.push(req);
     if (req.url === "/v1/moved") return res.writeHead(302, { location: "https://elsewhere.example.com/x" }).end();
     if (req.url === "/v1/broken") return res.writeHead(500).end("boom");
+    if (req.url === "/v1/echo") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(req.headers));
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ path: req.url }));
   });
   await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
   const port = (upstream.address() as AddressInfo).port;
 
-  const policy = parsePolicy(
+  policy = parsePolicy(
     `version: 1
 spec: ./openapi.json
 upstream:
   base_url: http://127.0.0.1:${port}/v1/
   allowed_hosts: ["127.0.0.1"]
 tools:
-  allow: ["** /pets/**", "GET /moved", "GET /broken", "GET /admin/**"]
+  allow: ["** /pets/**", "GET /moved", "GET /broken", "GET /echo", "GET /admin/**"]
   deny: ["** /admin/**"]
 auth:
   type: bearer
@@ -71,7 +78,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 
 test("tools/list exposes only allowed reads, annotated read-only, with no credential anywhere", async () => {
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["broken", "moved", "pets_get_pet", "pets_list_pets"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["broken", "echo", "moved", "pets_get_pet", "pets_list_pets"]);
   assert.ok(tools.every((t) => t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint === false));
   assert.ok(!JSON.stringify(tools).includes(TOKEN));
 });
@@ -133,4 +140,51 @@ test("no tool argument can replace the credential header", async () => {
   seen = [];
   await callTool(fence, plan(policy, fence.operations), "pets_get_pet", { petId: "1", "X-Trace": "agent-chosen" });
   assert.equal(seen[0].headers["x-trace"], TOKEN);
+});
+
+test("a credential the upstream echoes back is scrubbed before the model sees it", async () => {
+  const r = await call("echo");
+  assert.equal(seen[0].headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(r.json().authorization, REDACTED);
+  assert.ok(!r.text.includes(TOKEN));
+});
+
+test("every attempt lands in the audit log, allowed or denied, and the credential never does", async () => {
+  const audit = new Audit(join(mkdtempSync(join(tmpdir(), "specfence-")), "a.jsonl"), [], true);
+  const fence = { policy, operations: operations(spec), auth: resolveAuth(policy, { TOKEN }), audit };
+  const plans = plan(policy, fence.operations);
+  for (const [name, args] of [["pets_get_pet", { petId: "7" }], ["pets_delete_pet", { petId: "7" }], ["nope", {}], ["pets_get_pet", { petId: ".." }], ["echo", {}]] as const)
+    await callTool(fence, plans, name, args);
+  const text = readFileSync(audit.file, "utf8");
+  const lines = text.trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(
+    lines.map((l) => [l.tool, l.decision, l.rule, l.status, l.error ?? null]),
+    [
+      ["pets_get_pet", "allow", "allow: ** /pets/**", 200, null],
+      ["pets_delete_pet", "deny", "mode: read_only", null, "denied_by_policy"],
+      ["nope", "deny", "unknown tool", null, "unknown_tool"],
+      ["pets_get_pet", "allow", "allow: ** /pets/**", null, "invalid_arguments"],
+      ["echo", "allow", "allow: GET /echo", 200, null],
+    ],
+  );
+  assert.equal(lines[0].path, "/pets/{petId}");
+  assert.equal(typeof lines[0].latency_ms, "number");
+  assert.equal(lines[4].res.authorization, REDACTED);
+  assert.ok(!text.includes(TOKEN));
+});
+
+test("once the audit log fails, that call and every later one are denied", async () => {
+  const audit = new Audit(join(mkdtempSync(join(tmpdir(), "specfence-")), "a.jsonl"));
+  audit.record = () => {
+    throw new Error("disk full");
+  };
+  const fence = { policy, operations: operations(spec), audit };
+  const plans = plan(policy, fence.operations);
+  seen = [];
+  const results = [await callTool(fence, plans, "pets_list_pets", {}), await callTool(fence, plans, "pets_list_pets", {})];
+  for (const r of results) {
+    assert.equal(r.isError, true);
+    assert.match((r.content[0] as { text: string }).text, /audit_unavailable[\s\S]*disk full/);
+  }
+  assert.equal(seen.length, 1); // the first call ran before the write failed; the second never left
 });
