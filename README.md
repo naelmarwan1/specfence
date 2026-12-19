@@ -4,7 +4,7 @@
 
 specfence turns an OpenAPI document into an MCP server that AI agents can use *safely*: read-only by default, write operations individually unlocked, environments pinned, credentials invisible to the model, and every call — allowed or denied — logged to a replayable audit trail.
 
-> **Status: v0.6.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Fence mode puts the same policy in front of an existing MCP server. The CitrineOS walkthrough runs end to end against a live CSMS. On npm as `specfence` (`npx specfence --help`), or run it from source.
+> **Status: v0.7.** `init`, `check`, `serve`, `replay` and `verify` work: stdio or Streamable HTTP, all three modes, unlocked writes, host pinning, credential injection, budgets, a redacted, hash-chained JSONL audit log, and recorded sessions replayed as regression tests. Specs can be OpenAPI 3.x or Swagger 2.0. Fence mode puts the same policy in front of an existing MCP server, with `init` and `replay` for it too. The CitrineOS walkthrough runs end to end against a live CSMS. On npm as `specfence` (`npx specfence --help`), or run it from source.
 
 ---
 
@@ -113,7 +113,7 @@ See [`docs/safety-model.md`](docs/safety-model.md) for the threat model behind e
 
 ## Fence mode: an MCP server you already use
 
-Swap `spec:` and `upstream:` for `server:` and the same fence sits in front of an existing MCP server. specfence starts it (or reaches it by `url`), lists its tools and serves only the ones the policy opens:
+Swap `spec:` and `upstream:` for `server:` and the same fence sits in front of an existing MCP server. specfence starts it (or reaches it by `url`), lists its tools and serves only the ones the policy opens. `specfence init -- <command> [args...]` (or `init --url <url>`) writes a starter policy from the server's own tool list: `read_only`, its read-only tools allowed by name, every other tool listed under `unlock` but commented out. A policy for the filesystem server, after opening one write:
 
 ```yaml
 version: 1
@@ -143,7 +143,7 @@ denied (3)
   move_file                  write  (deny: move_file)
 ```
 
-A tool is a read only when the server marks it `readOnlyHint: true`; anything else is a write, so an unlabelled tool can't slip through `read_only`. The server gets no sampling, roots or elicitation, a stdio server gets a minimal environment plus `server.env`, and tool descriptions are cleaned like spec text. `serve`, `serve --http` and `verify` work as above; `replay` is OpenAPI-only for now. Design and trade-offs in [ADR 0004](docs/adr/0004-fence-mode.md).
+A tool is a read only when the server marks it `readOnlyHint: true`; anything else is a write, so an unlabelled tool can't slip through `read_only`. The server gets no sampling, roots or elicitation, a stdio server gets a minimal environment plus `server.env`, and tool descriptions are cleaned like spec text. `serve`, `serve --http`, `verify` and `replay` work as above. A replayed fence-mode call passes `--assert-status` when it ends the same way (a result or a tool error), and the MCP client rejects any result that breaks the tool's `outputSchema`. Design and trade-offs in [ADR 0004](docs/adr/0004-fence-mode.md).
 
 ## Flagship example: CitrineOS
 
@@ -162,6 +162,7 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 | v0.4.1 | Hardening: `init`, hash-chained audit + `verify`, spec sanitizing, Swagger 2.0 and external `$ref`s, cookie, form and styled parameters, `tools.redact`, `replay --assert-body --session`, containment evals in CI. **Shipped** |
 | v0.5 | Streamable HTTP transport (client token, DNS-rebinding guard, per-session budgets), CitrineOS walkthrough with a station simulator, capability evals. **Shipped** |
 | v0.6 | Fence mode for *existing* MCP servers: stdio or Streamable HTTP upstreams, tool rules by name, server-labelled reads, hostile-server containment evals. **Shipped** |
+| v0.7 | Fence-mode parity: `init` from a server's tool list, `replay` of fence-mode sessions; tag releases publish through npm trusted publishing. **Shipped** |
 
 ## Who's behind this
 

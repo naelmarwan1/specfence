@@ -1,24 +1,32 @@
 name: release
-# Publishes to npm when a v* tag is pushed. Needs the NPM_TOKEN repository secret.
-# --provenance needs a public repository: drop the flag while the repository is private.
+# Publishes to npm when a v* tag is pushed, with npm trusted publishing: no token is stored anywhere. One-time setup on
+# npmjs.com: specfence -> Settings -> Trusted publisher -> GitHub Actions, repository naelmarwan1/specfence, workflow
+# release.yml. A version already on npm (published by hand) is skipped, so tagging it afterwards stays green.
 on:
   push:
     tags: ["v*"]
 permissions:
   contents: read
-  id-token: write # npm provenance signs with the workflow's OIDC token
+  id-token: write # trusted publishing and provenance sign with the workflow's OIDC token
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm, registry-url: "https://registry.npmjs.org" }
+      - run: npm install -g npm@^11.5.1 # trusted publishing needs npm 11.5.1 or later
       - run: npm ci
       - name: tag matches package.json
         run: |
           version="v$(node -p "require('./package.json').version")"
           test "$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, package.json $version"; exit 1; }
-      - run: npm publish --provenance --access public # prepublishOnly builds, tests and runs the evals
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: already on npm?
+        id: npm
+        run: |
+          if npm view "$(node -p "require('./package.json').name")@${GITHUB_REF_NAME#v}" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::${GITHUB_REF_NAME} is already on npm; nothing to publish"
+          fi
+      - if: steps.npm.outputs.published != 'true'
+        run: npm publish --provenance --access public # prepublishOnly builds, tests and runs the evals

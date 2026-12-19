@@ -13,4 +13,6 @@ specfence replay audit/session-<ts>.jsonl --policy specfence.yaml [--assert-stat
 - **Rate limits:** a `rate_limited` denial waits `retry_after_s` and retries, up to 10 times.
 - **Exit codes:** 0 when nothing failed, 1 when a call failed or the policy, spec or log is unusable, 2 for usage errors.
 
+**Fence mode** (ADR 0004): with a `server:` policy, `replay` reads lines with `method: MCP` that reached the server (allowed, with a latency, not an `upstream_error`) and re-sends each through `proxyCall`. `--assert-status` expects the same outcome, a result or a tool error. `--assert-body` works as above. A result that breaks the tool's `outputSchema` fails whether asserted or not, because the MCP client rejects it; `--assert-schema` reports whether the tool declares one. A log recorded by the other kind of policy is refused.
+
 Schemas validate with Ajv (`strict: false`): JSON Schema 2020-12 for OpenAPI 3.1, draft-07 for 3.0 and Swagger 2.0, with 3.0's boolean `exclusiveMinimum` / `exclusiveMaximum` converted. Formats are checked (ajv-formats plus `int32`, `int64`, `float`, `double`); unknown formats pass.

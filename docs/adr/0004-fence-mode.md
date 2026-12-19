@@ -42,4 +42,7 @@ an MCP client, and serves the tools the policy opens. A policy is one kind or th
   by name; `check` lists every exposed read so a reviewer can catch it.
 - Servers whose `tools/list` fails the MCP SDK's validation (for example an `inputSchema` without `type: object`)
   can't be fenced: specfence refuses to start rather than guess.
-- `replay` doesn't cover fence mode yet; `verify` does. Resources and prompts wait until someone needs them fenced.
+- Resources and prompts wait until someone needs them fenced.
+
+Update (v0.7): `init` scaffolds a fence-mode policy from a server's tool list, and `replay` covers fence-mode logs. A
+fence-mode audit line has `method: MCP` and no status; it reached the server when it has a latency.

@@ -3,6 +3,7 @@ import { Ajv } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { hash, parseBody, REDACTED, redact, verifyChain } from "../audit/audit.js";
+import { proxyCall, type ProxyFence } from "../proxy/proxy.js";
 import { call, plan, type Fence } from "../server/server.js";
 import type { Operation } from "../spec/spec.js";
 
@@ -14,7 +15,9 @@ export interface Recorded {
   line: number;
   session: string;
   tool: string;
-  status: number;
+  status: number; // HTTP status; 0 for a fence-mode call
+  mcp: boolean; // recorded by a fence-mode (ADR 0004) fence: replay with replayTools
+  tool_error: boolean; // fence mode: the server answered with isError
   req: Record<string, unknown>;
   res_hash: string | null;
 }
@@ -55,10 +58,12 @@ export function readSession(file: string, session?: string): Recorded[] {
     } catch {
       throw new ReplayError(`${file}:${i + 1} is not a JSON line`);
     }
-    if (l.decision !== "allow" || typeof l.status !== "number") return; // denied and failed attempts never happened upstream
+    const mcp = l.method === "MCP";
+    // Denied and failed attempts never happened upstream. A fence-mode call has no status: it reached the server when it has a latency.
+    if (l.decision !== "allow" || (mcp ? l.latency_ms === null || l.error === "upstream_error" : typeof l.status !== "number")) return;
     if (!l.req || typeof l.req !== "object") throw new ReplayError(`${file}:${i + 1} has no recorded arguments; record the session with serve --record-bodies`);
     if (l.req_truncated) throw new ReplayError(`${file}:${i + 1} has truncated arguments, so it can't be re-sent`);
-    calls.push({ line: i + 1, session: String(l.session), tool: String(l.tool), status: l.status, req: l.req, res_hash: l.res_hash ?? null });
+    calls.push({ line: i + 1, session: String(l.session), tool: String(l.tool), status: mcp ? 0 : l.status, mcp, tool_error: l.error === "upstream_tool_error", req: l.req, res_hash: l.res_hash ?? null });
   });
   if (calls.length === 0) throw new ReplayError(`${file} has no allowed call that reached the upstream: nothing to replay`);
   if (session) {
@@ -132,6 +137,53 @@ export async function replay(fence: Fence, calls: Recorded[], opts: Options = {}
     }
     if (validate(body)) verdict("pass", `${a.status}, matches the spec's schema`);
     else verdict("fail", `${a.status}: the response breaks the spec's schema: ${ajv.errorsText(validate.errors, { dataVar: "body" })}`);
+  }
+  return out;
+}
+
+/**
+ * Fence mode's replay(): each recorded call goes through proxyCall, so the current policy and budgets decide it again.
+ * --assert-status expects the same outcome (a result or a tool error) and --assert-body the same redacted result.
+ * structuredContent that breaks the tool's outputSchema fails every replay: the MCP client refuses it.
+ */
+export async function replayTools(f: ProxyFence, calls: Recorded[], opts: Options = {}): Promise<Outcome[]> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const redactPaths = f.policy.audit?.redact ?? [];
+  const out: Outcome[] = [];
+  for (const c of calls) {
+    const verdict = (v: Outcome["verdict"], detail: string) => out.push({ line: c.line, tool: c.tool, verdict: v, detail });
+    if (JSON.stringify(c.req).includes(JSON.stringify(REDACTED))) {
+      verdict("skip", "arguments were redacted when recorded");
+      continue;
+    }
+    let r = await proxyCall(f, c.tool, c.req);
+    for (let tries = 0; r.attempt.error === "rate_limited" && tries < 10; tries++) {
+      await sleep(detailOf(r.result).retry_after_s * 1000);
+      r = await proxyCall(f, c.tool, c.req);
+    }
+    const a = r.attempt;
+    if (a.latency_ms === null || a.error === "upstream_error" || a.error === "audit_unavailable") {
+      const d = detailOf(r.result);
+      verdict("fail", `${d.error}: ${d.reason}${d.rule ? ` (${d.rule})` : ""}`);
+      continue;
+    }
+    const got = a.error === "upstream_tool_error" ? "tool error" : "result";
+    if (opts.assertStatus && (a.error === "upstream_tool_error") !== c.tool_error) {
+      verdict("fail", `expected ${c.tool_error ? "tool error" : "result"}, got ${got}`);
+      continue;
+    }
+    if (opts.assertBody && hash(redact({ body: parseBody(a.response ?? "") }, redactPaths)) !== c.res_hash) {
+      verdict("fail", `${got}: differs from the recorded one`);
+      continue;
+    }
+    if (!opts.assertSchema) {
+      verdict("pass", got);
+      continue;
+    }
+    // The MCP client already refuses structuredContent that breaks the tool's outputSchema (an upstream_error above).
+    const declared = (await f.upstream.tools()).find((t) => t.name === c.tool)?.outputSchema !== undefined;
+    if (got === "tool error") verdict("pass", `${got}, which no outputSchema covers`);
+    else verdict("pass", declared ? `${got}, matches the tool's outputSchema` : `${got}, the tool declares no outputSchema to check`);
   }
   return out;
 }

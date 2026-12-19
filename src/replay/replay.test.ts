@@ -6,10 +6,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Audit, parseJsonPath } from "../audit/audit.js";
-import { parsePolicy } from "../policy/policy.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { parseFencePolicy, parsePolicy } from "../policy/policy.js";
+import { connectUpstream, proxyCall, type ProxyFence } from "../proxy/proxy.js";
 import { Budget, callTool, plan, type Fence } from "../server/server.js";
 import { operations } from "../spec/spec.js";
-import { readSession, replay, ReplayError } from "./replay.js";
+import { readSession, replay, ReplayError, replayTools } from "./replay.js";
 
 const json = (schema: object) => ({ content: { "application/json": { schema } } });
 const pet = { type: "object", required: ["name"], properties: { name: { type: "string" } } };
@@ -155,4 +159,53 @@ test("schemas: 3.1 validates as 2020-12, 3.0 booleans become draft-07 bounds, fo
   assert.equal((await check({ type: "array", prefixItems: [{ type: "string" }] }, "3.1.0")).verdict, "fail");
   assert.equal((await check({ type: "array", maxItems: 1, minItems: 0, items: { type: "object", properties: { name: { type: "string", format: "date-time" } } } })).verdict, "fail");
   assert.equal((await check({ type: "array", minItems: 0, exclusiveMinimum: true, items: { type: "object", properties: { name: { type: "string", format: "custom-thing" } } } })).verdict, "pass");
+});
+
+// Fence mode: a small MCP server whose answers the test can change between recording and replay.
+const mcpState = { n: 0, count: (n: number): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify({ n }) }], structuredContent: { n } }) };
+async function mcpFence(policyText: string, dir: string, recordBodies = false): Promise<ProxyFence> {
+  const server = new Server({ name: "counter", version: "0" }, { capabilities: { tools: {} } });
+  const object = { type: "object" as const };
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [
+      { name: "count", inputSchema: object, outputSchema: { ...object, required: ["n"], properties: { n: { type: "integer" } } }, annotations: { readOnlyHint: true } },
+      { name: "boom", inputSchema: object, annotations: { readOnlyHint: true } },
+      { name: "bump", inputSchema: object },
+    ],
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    if (req.params.name === "count") return mcpState.count(mcpState.n);
+    if (req.params.name === "boom") return { isError: true, content: [{ type: "text", text: "boom" }] };
+    mcpState.n++;
+    return { content: [{ type: "text", text: "bumped" }] };
+  });
+  const [up, down] = InMemoryTransport.createLinkedPair();
+  await server.connect(up);
+  const policy = parseFencePolicy(`version: 1\nserver:\n  command: counter\n${policyText}\naudit:\n  path: ${join(dir, "fence-{ts}.jsonl")}`, dir, {});
+  return { policy, upstream: await connectUpstream(policy, {}, down), audit: new Audit(policy.audit!.path, [], recordBodies, new Date(Date.now() + Math.random() * 1e9)) };
+}
+
+test("fence mode: a recorded session replays through the fence; outcome, body, outputSchema and policy are checked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "specfence-replay-mcp-"));
+  const rules = "mode: safe_writes\ntools:\n  allow: ['*']\n  unlock: [bump]";
+  mcpState.n = 0;
+  const rec = await mcpFence(rules, dir, true);
+  for (const name of ["count", "boom", "bump", "nope"]) await proxyCall(rec, name, {});
+  const calls = readSession(rec.audit!.file);
+  assert.deepEqual(calls.map((c) => [c.tool, c.mcp, c.tool_error]), [["count", true, false], ["boom", true, true], ["bump", true, false]]); // nope never reached the server
+
+  const all = { assertStatus: true, assertBody: true, assertSchema: true };
+  const verdicts = async (text = rules) => (await replayTools(await mcpFence(text, dir), calls, all)).map((o) => `${o.tool} ${o.verdict}: ${o.detail}`);
+  mcpState.n = 0;
+  assert.deepEqual(await verdicts(), ["count pass: result, matches the tool's outputSchema", "boom pass: tool error, which no outputSchema covers", "bump pass: result, the tool declares no outputSchema to check"]);
+
+  mcpState.n = 0;
+  mcpState.count = () => ({ content: [{ type: "text", text: '{"n":"zero"}' }], structuredContent: { n: "zero" } });
+  const drift = await replayTools(await mcpFence(rules, dir), calls, { assertSchema: true });
+  assert.match(drift[0].detail, /^upstream_error: .*output schema.*n must be integer/); // the MCP client checks outputSchema on every call
+  mcpState.count = () => ({ isError: true, content: [{ type: "text", text: "gone" }] });
+  assert.equal((await replayTools(await mcpFence(rules, dir), calls, { assertStatus: true }))[0].detail, "expected result, got tool error");
+
+  const tightened = await verdicts("mode: read_only\ntools:\n  allow: ['*']");
+  assert.match(tightened[2], /^bump fail: denied_by_policy: .*\(mode: read_only\)$/);
 });

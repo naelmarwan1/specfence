@@ -7,20 +7,22 @@
  *   specfence replay <audit.jsonl> [--policy specfence.yaml] [--assert-status] [--assert-schema] [--assert-body] [--session <id>]
  *   specfence verify <audit.jsonl>   check an audit log's hash chain
  *   specfence init --spec <path|url> [--policy specfence.yaml] [--base-url <url>] [--force]   scaffold a policy
+ *   specfence init --url <url> | -- <command> [args...]                                        scaffold a fence-mode policy
  *
  * A policy with server: instead of spec: is fence mode (ADR 0004): the same fence in front of an existing MCP server.
  *
  * See README.md and docs/adr/.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { scaffold } from "./init/init.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { scaffold, scaffoldServer } from "./init/init.js";
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Audit, verifyChain } from "./audit/audit.js";
-import { loadAnyPolicy, loadPolicy, parsePolicy, pinHost, PolicyError, READS, resolveAuth, type FencePolicy, type Policy, type Route, type ToolRule } from "./policy/policy.js";
+import { loadAnyPolicy, loadPolicy, parseFencePolicy, parsePolicy, pinHost, PolicyError, READS, resolveAuth, type FencePolicy, type McpServer, type Policy, type Route, type ToolRule } from "./policy/policy.js";
 import { connectUpstream, createProxyServer, openProxy, pinServerHost, planTools, type ProxyFence, type Upstream } from "./proxy/proxy.js";
-import { ReplayError, readSession, replay } from "./replay/replay.js";
+import { readSession, replay, ReplayError, replayTools } from "./replay/replay.js";
 import { DEFAULT_MAX_SESSIONS, isLoopback, MIN_TOKEN_LENGTH, openFence, serveHttp } from "./server/http.js";
 import { createServer, plan, VERSION, type Fence } from "./server/server.js";
 import { danglingRefs, INVISIBLE, loadSpec, operations, SpecError, type Operation } from "./spec/spec.js";
@@ -29,25 +31,28 @@ const USAGE = `specfence ${VERSION}: policy-scoped MCP servers from OpenAPI spec
 
 Usage:
   specfence init --spec <path|url>            scaffold specfence.yaml from a spec: read_only, every write closed
+  specfence init --url <url> | -- <command> [args...]
+                                              scaffold a fence-mode policy for an MCP server, from its tool list
   specfence check [--policy specfence.yaml]   validate the policy against the spec (or the server's tools) and print the effective tool list
   specfence serve [--policy specfence.yaml]   run the fenced MCP server on stdio, or on Streamable HTTP with --http
   specfence replay <audit.jsonl> [--policy specfence.yaml]
                                               re-issue a recorded session's allowed calls through the fence, in order
   specfence verify <audit.jsonl>              check an audit log's hash chain; prints the last line's hash to pin elsewhere
 
-A policy with server: instead of spec: fences an existing MCP server (fence mode); replay is OpenAPI-only for now.
+A policy with server: instead of spec: fences an existing MCP server (fence mode). Every command works with either kind.
 
 Options:
   -p, --policy <file>   policy file (default: specfence.yaml)
   --spec <path|url>     init: the OpenAPI 3.x or Swagger 2.0 document
+  --url <url>           init: a Streamable HTTP MCP server to fence
   --base-url <url>      init: the upstream to fence, when the spec's servers don't name it
   --force               init: overwrite an existing policy file
   --record-bodies       serve: write redacted arguments and responses to the audit log, not only their hashes
   --http                serve: Streamable HTTP at /mcp instead of stdio; clients send Authorization: Bearer $SPECFENCE_TOKEN
   --host <address>      serve --http: interface to bind (default 127.0.0.1)
   --port <n>            serve --http: port (default 8787)
-  --assert-status       replay: each call must return the status it returned when recorded
-  --assert-schema       replay: each response must match the spec's JSON schema for its status
+  --assert-status       replay: each call must return the status it returned when recorded (fence mode: a result or a tool error, as recorded)
+  --assert-schema       replay: each response must match the spec's JSON schema for its status (fence mode: the tool's outputSchema)
   --assert-body         replay: each response body must hash the same as the recorded one, after redaction
   --session <id>        replay: only the session whose id starts with this
   -h, --help            show this help
@@ -65,6 +70,7 @@ async function main(argv: string[]): Promise<number> {
       "assert-body": { type: "boolean" },
       session: { type: "string" },
       spec: { type: "string" },
+      url: { type: "string" },
       "base-url": { type: "string" },
       force: { type: "boolean" },
       http: { type: "boolean" },
@@ -77,11 +83,14 @@ async function main(argv: string[]): Promise<number> {
     out(values.version ? VERSION : USAGE);
     return command || values.version || values.help ? 0 : 1;
   }
-  if (command !== "init" && (values.spec || values["base-url"] || values.force)) throw new UsageError("--spec, --base-url and --force apply to init only");
+  if (command !== "init" && (values.spec || values["base-url"] || values.force || values.url)) throw new UsageError("--spec, --url, --base-url and --force apply to init only");
   if (command === "init") {
-    if (rest.length) throw new UsageError(`unexpected argument: ${rest[0]}`);
-    if (!values.spec) throw new UsageError("init needs --spec <path|url>");
-    return init(values.spec, values.policy, values["base-url"], values.force === true);
+    if ([values.spec, values.url, rest.length > 0].filter(Boolean).length !== 1)
+      throw new UsageError("init needs one of --spec <path|url> (an OpenAPI spec), --url <url> (an MCP server) or -- <command> [args...] (an MCP server to start)");
+    if (values["base-url"] && !values.spec) throw new UsageError("--base-url applies to init --spec only");
+    if (values.spec) return init(values.spec, values.policy, values["base-url"], values.force === true);
+    const server: McpServer = values.url ? { url: values.url, allowed_hosts: ["*"] } : { command: rest[0], args: rest.slice(1), env: {} };
+    return initServer(server, values.policy, values.force === true);
   }
   if (command !== "serve" && (values["record-bodies"] || values.http)) throw new UsageError("--record-bodies and --http apply to serve only");
   if (!values.http && (values.host || values.port)) throw new UsageError("--host and --port apply to serve --http only");
@@ -90,7 +99,6 @@ async function main(argv: string[]): Promise<number> {
   if (command === "replay" || command === "verify") {
     if (rest.length !== 1) throw new UsageError(`${command} takes one audit log: specfence ${command} <audit.jsonl>`);
     if (command === "verify") return verify(rest[0]);
-    if (fenceMode(values.policy)) throw new ReplayError("replay works with OpenAPI policies only so far; a fence-mode session can be checked with specfence verify");
     return replayCommand(values.policy, rest[0], {
       assertStatus: values["assert-status"] === true,
       assertSchema: values["assert-schema"] === true,
@@ -292,11 +300,30 @@ async function serveOverHttp(file: string, recordBodies: boolean, host: string, 
 
 async function replayCommand(file: string, logFile: string, opts: { assertStatus: boolean; assertSchema: boolean; assertBody: boolean; session?: string }): Promise<number> {
   const calls = readSession(logFile, opts.session);
-  const { fence: f, pinned } = await fence(file, false);
-  out(`replay    ${logFile}  ${calls.length} call(s) from ${new Set(calls.map((c) => c.session)).size} session(s)`);
-  out(`target    ${f.policy.upstream.base_url}  pinned by "${pinned}"`);
-  out(`asserts   ${[opts.assertStatus && "status", opts.assertSchema && "schema", opts.assertBody && "body"].filter(Boolean).join(", ") || "none: a call passes when it reaches the upstream"}\n`);
-  const results = await replay(f, calls, opts);
+  const fenced = fenceMode(file);
+  if (calls.some((c) => c.mcp !== !!fenced))
+    throw new ReplayError(`${logFile} was recorded by ${fenced ? "an OpenAPI" : "a fence-mode"} policy; replay it with one of the same kind`);
+  const header = (target: string) => {
+    out(`replay    ${logFile}  ${calls.length} call(s) from ${new Set(calls.map((c) => c.session)).size} session(s)`);
+    out(`target    ${target}`);
+    out(`asserts   ${[opts.assertStatus && (fenced ? "outcome" : "status"), opts.assertSchema && "schema", opts.assertBody && "body"].filter(Boolean).join(", ") || "none: a call passes when it reaches the upstream"}\n`);
+  };
+  let results;
+  if (fenced) {
+    const pinned = pinServerHost(fenced);
+    const audit = openAudit(fenced, false);
+    const upstream = await connect(fenced);
+    try {
+      header(`${upstream.label}${pinned ? `  pinned by "${pinned}"` : ""}`);
+      results = await replayTools({ policy: fenced, upstream, audit }, calls, opts);
+    } finally {
+      await upstream.close();
+    }
+  } else {
+    const { fence: f, pinned } = await fence(file, false);
+    header(`${f.policy.upstream.base_url}  pinned by "${pinned}"`);
+    results = await replay(f, calls, opts);
+  }
   const w = Math.max(...results.map((r) => r.tool.length));
   for (const r of results) out(`${r.verdict.toUpperCase().padEnd(4)}  ${r.tool.padEnd(w)}  ${r.detail}  (line ${r.line})`);
   const n = (v: string) => results.filter((r) => r.verdict === v).length;
@@ -312,9 +339,34 @@ async function init(spec: string, policyFile: string, baseUrl: string | undefine
   const ref = url ? spec : relative(dirname(resolve(policyFile)), source) || ".";
   const text = scaffold(doc, { spec: url || ref.startsWith(".") ? ref : `./${ref}`, specSource: source, baseUrl });
   loadPolicyText(text, policyFile); // never write a policy specfence itself would refuse
+  mkdirSync(dirname(resolve(policyFile)), { recursive: true });
   writeFileSync(policyFile, text);
   const writes = (text.match(/^ {2}# {3}- /gm) ?? []).length;
   out(`wrote ${policyFile}: read_only, ${writes} write(s) listed under unlock but left closed`);
+  out(`next: review it, then run specfence check --policy ${policyFile}`);
+  return 0;
+}
+
+/** init, in fence mode: starts or reaches the server, lists its tools, and writes a read_only policy for them. */
+async function initServer(server: McpServer, policyFile: string, force: boolean): Promise<number> {
+  if (existsSync(policyFile) && !force) throw new UsageError(`${policyFile} exists; pass --force to overwrite it`);
+  if ("url" in server) server.url = new URL(server.url).href; // refuse a malformed URL before connecting
+  const empty = { allow: [], unlock: [], deny: [], redact: [] };
+  const upstream = await connect({ server: "command" in server ? { ...server, cwd: process.cwd() } : server, mode: "read_only", tools: empty, warnings: [] });
+  let tools: Tool[];
+  try {
+    tools = await upstream.tools();
+  } finally {
+    await upstream.close();
+  }
+  const dir = dirname(resolve(policyFile));
+  // The server runs where init ran, so relative paths in args keep meaning what they meant here.
+  const text = scaffoldServer("command" in server ? { ...server, cwd: relative(dir, process.cwd()) || "." } : server, tools);
+  parseFencePolicy(text, dir); // never write a policy specfence itself would refuse
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(policyFile, text);
+  const reads = tools.filter((t) => t.annotations?.readOnlyHint === true).length;
+  out(`wrote ${policyFile}: read_only, ${reads} read(s) allowed, ${tools.length - reads} other tool(s) listed under unlock but left closed`);
   out(`next: review it, then run specfence check --policy ${policyFile}`);
   return 0;
 }

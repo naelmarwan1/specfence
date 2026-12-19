@@ -4,7 +4,7 @@ import { parseBody, REDACTED, redact, type Attempt, type Audit, type Step } from
 import { decide, READS, type Decision, type Limits, type Policy } from "../policy/policy.js";
 import { inputSchema, type Operation, type Param } from "../spec/spec.js";
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 const MAX_BODY = 100_000; // characters of upstream response handed to the model
 export const TIMEOUT_MS = 30_000;
 

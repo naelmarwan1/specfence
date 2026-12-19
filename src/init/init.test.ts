@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, parsePolicy } from "../policy/policy.js";
-import { scaffold } from "./init.js";
+import { decide, decideTool, parseFencePolicy, parsePolicy } from "../policy/policy.js";
+import { scaffold, scaffoldServer } from "./init.js";
 
 const doc = {
   openapi: "3.0.3",
@@ -32,4 +32,24 @@ test("init leaves a placeholder when the spec names no absolute server", () => {
   const text = scaffold(doc, { spec: "./openapi.json", specSource: "/repo/openapi.json" });
   assert.match(text, /base_url: "\$\{API_BASE_URL\}"/);
   assert.equal(parsePolicy(text, "/repo", { API_BASE_URL: "http://localhost:3000" }).upstream.base_url, "http://localhost:3000");
+});
+
+test("init for an MCP server: readOnlyHint tools allowed by name, every other tool listed but closed", () => {
+  const tools = [
+    { name: "read_file", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: true } },
+    { name: "write_file", inputSchema: { type: "object" as const } },
+    { name: "delete_file", inputSchema: { type: "object" as const }, annotations: { readOnlyHint: false, destructiveHint: true } },
+  ];
+  const text = scaffoldServer({ command: "npx", args: ["-y", "fs-server", "./files"], env: {}, cwd: "../work" }, tools);
+  const p = parseFencePolicy(text, "/repo/policies", {});
+  assert.deepEqual(p.server, { command: "npx", args: ["-y", "fs-server", "./files"], env: {}, cwd: "/repo/work" });
+  assert.equal(p.mode, "read_only");
+  assert.deepEqual(p.tools.allow.map((r) => r.raw), ["read_file"]);
+  assert.deepEqual(p.tools.unlock, []);
+  assert.match(text, /# {3}- "write_file"\n {2}# {3}- "delete_file"/);
+  assert.equal(decideTool(p, "write_file", false).allow, false);
+
+  const url = parseFencePolicy(scaffoldServer({ url: "https://mcp.example.com/mcp", allowed_hosts: ["*"] }, []), "/repo", {});
+  assert.deepEqual(url.server, { url: "https://mcp.example.com/mcp", allowed_hosts: ["mcp.example.com"] });
+  assert.deepEqual(url.tools.allow, []);
 });
