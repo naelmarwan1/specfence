@@ -166,7 +166,7 @@ The worked example targets [CitrineOS](https://github.com/citrineos/citrineos-co
 
 ## Who's behind this
 
-Built by **Nael Marwan** — QA automation lead, ten years across startups and enterprise SaaS. I build agentic QA systems that run in production, not proof-of-concepts; specfence is the open-source foundation of that work. If your team is putting agents into a delivery pipeline and the words "blast radius" have come up: [LinkedIn — link TBD] · [site — TBD].
+Built by **Nael Marwan** — QA automation lead, ten years across startups and enterprise SaaS. I build agentic QA systems that run in production, not proof-of-concepts; specfence is the open-source foundation of that work. If your team is putting agents into a delivery pipeline and the words "blast radius" have come up, [open an issue](https://github.com/naelmarwan1/specfence/issues).
 
 ## License
 
